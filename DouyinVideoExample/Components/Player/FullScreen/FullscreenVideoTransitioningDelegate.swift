@@ -143,8 +143,8 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
     }
     
     /// 执行退出动画：
-    /// - 横屏全屏时，进行旋转 + 淡出
-    /// - 竖屏全屏时，缩放回原始小窗位置或直接淡出
+    /// - 原 cell 仍可见：快照飞回该 cell 的当前位置（画面随后由退出回调迁回容器）
+    /// - 原 cell 已回收/不可见：退化为淡出缩放
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
         guard
             let containerView = transitionContext.containerView as UIView?,
@@ -164,6 +164,31 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
 
         containerView.insertSubview(toView, belowSubview: fromView)
         containerView.insertSubview(dimmingView, belowSubview: fromView)
+
+        // 回到原位置的路径：快照形变到原 cell 当前 frame
+        if let originView, originView.window != nil,
+           let snapshot = fromView.snapshotView(afterScreenUpdates: false) {
+            let targetFrame = originView.convert(originView.bounds, to: containerView)
+            snapshot.frame = containerView.bounds
+            snapshot.layer.masksToBounds = true
+            containerView.addSubview(snapshot)
+            fromView.isHidden = true
+
+            UIView.animate(
+                withDuration: animationDuration,
+                delay: 0,
+                options: [.curveEaseInOut, .beginFromCurrentState]
+            ) {
+                dimmingView.alpha = 0
+                snapshot.frame = targetFrame
+            } completion: { finished in
+                snapshot.removeFromSuperview()
+                dimmingView.removeFromSuperview()
+                fromView.isHidden = false
+                transitionContext.completeTransition(finished && !transitionContext.transitionWasCancelled)
+            }
+            return
+        }
 
         UIView.animate(
             withDuration: animationDuration,

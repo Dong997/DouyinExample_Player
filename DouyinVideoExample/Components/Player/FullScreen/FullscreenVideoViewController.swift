@@ -1,4 +1,5 @@
 import UIKit
+import AVFoundation
 import SnapKit
 import os.log
 
@@ -22,10 +23,13 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private let uiConfiguration: PlayerKitConfiguration.UI
     /// 缓存播放编排（与列表共用同一实现，保证单一控制流）
     private let playback: DYPlaybackCoordinating
-    /// 全屏时支持的屏幕方向，默认横屏
-    private let fullscreenOrientationMask: UIInterfaceOrientationMask
-    /// 当前对系统声明的屏幕方向，用于退出全屏时切回竖屏
-    private var activeOrientationMask: UIInterfaceOrientationMask
+    /// 方向闸门：全屏期间打开横屏，其余页面锁竖屏（由组合根注入）
+    private let orientationGate: PlayerOrientationGate
+    /// 退出流程状态：回正 → dismiss 只允许执行一次
+    private var isExiting = false
+    private var hasDismissed = false
+    private var pendingDismissAfterRotation = false
+    private var dismissFallbackWorkItem: DispatchWorkItem?
     /// 退出全屏时的回调，用于通知外部恢复状态
     var onDismiss: (() -> Void)?
     
@@ -110,25 +114,38 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
 
     /// 控制器释放时的日志，便于排查内存是否正确释放
     deinit {
+        // 兜底：任何异常路径离开时都要复位闸门，避免列表页残留横屏能力。
+        // 订阅句柄随属性释放自动注销；通知观察者需要手动移除。
+        orientationGate.exitFullscreen()
+        NotificationCenter.default.removeObserver(self)
+        controlsAutoHideTimer?.invalidate()
+        dismissFallbackWorkItem?.cancel()
         AppLog.ui.debug("FullscreenVideoViewController deinit")
     }
 
     // MARK: - Initialization
     
     /// 初始化全屏播放控制器
+    ///
+    /// 方向语义：进入后跟随设备——竖着拿就是竖屏全屏，横过来自动切横向全屏。
+    /// 方向声明不在这里指定，统一由 `PlayerOrientationGate` + 本控制器的
+    /// `supportedInterfaceOrientations` 决定。
     /// - Parameters:
     ///   - videoURL: 视频播放地址
     ///   - currentTime: 初始播放进度，单位秒
     ///   - aspectRatio: 视频宽高比信息
-    ///   - fullscreenOrientationMask: 全屏支持的屏幕方向
+    ///   - player: 播放器会话
+    ///   - playback: 播放编排
+    ///   - uiConfiguration: 交互侧配置（自动隐藏时长 / 手势阈值）
+    ///   - orientationGate: 方向闸门
     init(
         videoURL: URL,
         currentTime: TimeInterval,
         aspectRatio: Double?,
-        fullscreenOrientationMask: UIInterfaceOrientationMask = .landscapeRight,
         player: DYVideoPlayerSession,
         playback: DYPlaybackCoordinating,
-        uiConfiguration: PlayerKitConfiguration.UI = .init()
+        uiConfiguration: PlayerKitConfiguration.UI = .init(),
+        orientationGate: PlayerOrientationGate
     ) {
         self.videoURL = videoURL
         self.currentTime = currentTime
@@ -136,8 +153,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         self.player = player
         self.playback = playback
         self.uiConfiguration = uiConfiguration
-        self.fullscreenOrientationMask = fullscreenOrientationMask
-        self.activeOrientationMask = fullscreenOrientationMask
+        self.orientationGate = orientationGate
         super.init(nibName: nil, bundle: nil)
         self.modalPresentationStyle = .fullScreen
     }
@@ -174,27 +190,33 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         playerSubscription = player.multicastDelegate.subscribe(self)
         currentSpeed = playback.configuration.playbackRate
         updateSpeedButtonTitle()
+        registerSystemInterruptionObservers()
         playVideo()
     }
 
-    /// 视图即将显示，此处预留扩展
+    /// 全屏期间才允许横屏；进入时不强制方向，完全跟随设备
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        requestInterfaceOrientation(fullscreenOrientationMask)
-    }
-    
-    /// 视图已经显示，此处预留扩展
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        requestInterfaceOrientation(fullscreenOrientationMask)
+        orientationGate.enterFullscreen()
+        setNeedsUpdateOfSupportedInterfaceOrientations()
         updateCloseButtonLayout()
     }
+    
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        updateCloseButtonLayout()
+        showControls(animated: false)
+        scheduleControlsAutoHide()
+    }
 
-    /// 视图即将消失，此处预留扩展
+    /// 任何退出路径（正常 dismiss / 被外部移除）都要复位闸门
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isBeingDismissed {
-            requestInterfaceOrientation(.portrait)
+        if isBeingDismissed || isMovingFromParent {
+            orientationGate.exitFullscreen()
+            setNeedsUpdateOfSupportedInterfaceOrientations()
         }
     }
 
@@ -208,10 +230,16 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         updateCloseButtonLayout()
     }
 
+    /// 竖屏全屏 ↔ 横向全屏切换：按新安全区重排；若正在退出则回正完成后立即 dismiss
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            self?.updateCloseButtonLayout()
+            guard let self else { return }
+            self.updateCloseButtonLayout()
+            // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
+            if self.pendingDismissAfterRotation, size.height >= size.width {
+                self.performDismiss()
+            }
         }
     }
     
@@ -220,13 +248,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         return true
     }
 
-    /// 返回全屏播放时支持的屏幕方向
+    /// 状态栏交给系统：全屏时隐藏（不再使用已废弃的 UIApplication.setStatusBarHidden）
+    override var prefersStatusBarHidden: Bool {
+        return true
+    }
+
+    /// 全屏期间声明全向（不含倒置）；退出流程一开始就只声明竖屏，保证回正不被拦住
     var dySupportedOrientations: UIInterfaceOrientationMask {
-        return activeOrientationMask
+        return isExiting ? .portrait : .allButUpsideDown
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        return activeOrientationMask
+        return isExiting ? .portrait : .allButUpsideDown
     }
 
     override var shouldAutorotate: Bool {
@@ -234,27 +267,133 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     }
 
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
-        return activeOrientationMask.dyPreferredInterfaceOrientation
+        // 跟随设备：present 时保持当前方向，不强制转屏
+        return view.window?.windowScene?.interfaceOrientation ?? .portrait
     }
 
     // MARK: - Private Methods
 
-    private func requestInterfaceOrientation(_ orientationMask: UIInterfaceOrientationMask) {
-        activeOrientationMask = orientationMask
-        if #available(iOS 16.0, *) {
-            setNeedsUpdateOfSupportedInterfaceOrientations()
-            view.window?.windowScene?.requestGeometryUpdate(
-                .iOS(interfaceOrientations: orientationMask),
-                errorHandler: nil
-            )
+    /// 当前界面方向对应的 mask，用于竖屏全屏 / 横向全屏共用同一套安全区计算
+    private var currentOrientationMask: UIInterfaceOrientationMask {
+        if let scene = view.window?.windowScene {
+            switch scene.interfaceOrientation {
+            case .landscapeLeft: return .landscapeLeft
+            case .landscapeRight: return .landscapeRight
+            case .portraitUpsideDown: return .portraitUpsideDown
+            default: return .portrait
+            }
+        }
+        return view.bounds.height >= view.bounds.width ? .portrait : .landscapeRight
+    }
+
+    // MARK: - Exit（先回正，再 dismiss）
+
+    /// 退出全屏
+    ///
+    /// 顺序固定：归还长按倍速 → 关闸门 + 只声明竖屏 → 等待几何真正回正 → dismiss。
+    /// 同步点不靠延时：iOS 16+ 用 `requestGeometryUpdate` 的 errorHandler 与
+    /// `viewWillTransition` 完成回调；低版本用 `UIDevice` 方向 + `attemptRotationToDeviceOrientation()`，
+    /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
+    private func beginExit() {
+        guard !isExiting, !hasDismissed else { return }
+        isExiting = true
+        cancelControlsAutoHide()
+        hideSpeedSelector()
+        if isFastPlayingByLongPress {
+            isFastPlayingByLongPress = false
+            player.setPlaybackRate(currentSpeed)
+            speedTipView.hideSpeedView()
+        }
+        orientationGate.exitFullscreen()
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+
+        if isPortraitLayout {
+            performDismiss()
         } else {
-            UIDevice.current.setValue(
-                orientationMask.dyPreferredInterfaceOrientation.rawValue,
-                forKey: "orientation"
-            )
+            requestPortraitBeforeDismiss()
+        }
+    }
+
+    private var isPortraitLayout: Bool {
+        return view.bounds.height >= view.bounds.width
+    }
+
+    private func requestPortraitBeforeDismiss() {
+        pendingDismissAfterRotation = true
+        if #available(iOS 16.0, *) {
+            guard let scene = view.window?.windowScene else {
+                performDismiss()
+                return
+            }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
+                // 回正失败（窗口不可用/系统拒绝）：直接退出，不能卡在全屏
+                self?.performDismiss()
+            }
+        } else {
+            UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
             UIViewController.attemptRotationToDeviceOrientation()
         }
-        updateCloseButtonLayout()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.performDismiss()
+        }
+        dismissFallbackWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: workItem)
+    }
+
+    private func performDismiss() {
+        guard !hasDismissed else { return }
+        hasDismissed = true
+        pendingDismissAfterRotation = false
+        dismissFallbackWorkItem?.cancel()
+        dismissFallbackWorkItem = nil
+        dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            self.onDismiss?()
+            self.onDismiss = nil
+        }
+    }
+
+    private func hideSpeedSelector() {
+        isSpeedSelectorVisible = false
+        speedSelectorContainerView.isHidden = true
+    }
+
+    // MARK: - 系统中断（来电 / 切后台 / 锁屏）
+
+    private func registerSystemInterruptionObservers() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(handleAppWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleAudioSessionInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleAppWillResignActive() {
+        // 切后台、锁屏、来电、下拉控制中心都会走到这里
+        pauseForSystemEvent(reason: "willResignActive")
+    }
+
+    @objc private func handleAudioSessionInterruption(_ notification: Notification) {
+        guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue: rawType) == .began else { return }
+        pauseForSystemEvent(reason: "audioInterruption")
+    }
+
+    /// 只暂停并亮出控件，不自动恢复播放（避免回前台/挂断后突然出声）
+    private func pauseForSystemEvent(reason: String) {
+        guard player.state == .playing else { return }
+        player.pause()
+        AppLog.player.info("Fullscreen paused by system event: \(reason)")
+        showControls(animated: false)
+        cancelControlsAutoHide()
     }
     
     /// 构建全屏播放页面的 UI 结构与约束
@@ -330,7 +469,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         guard closeButton.superview != nil else { return }
         let layout = DYLayoutMetrics.fullscreenCloseButtonLayout(
             for: self,
-            orientationMask: activeOrientationMask
+            orientationMask: currentOrientationMask
         )
         closeButton.snp.remakeConstraints { make in
             make.leading.equalToSuperview().offset(layout.leading)
@@ -354,10 +493,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     }
     
     @objc private func handleClose() {
-        dismiss(animated: true) { [weak self] in
-            self?.onDismiss?()
-            self?.onDismiss = nil
-        }
+        // 先回正再 dismiss（细节见 beginExit）
+        beginExit()
     }
 }
 
@@ -713,17 +850,3 @@ extension FullscreenVideoViewController: UIGestureRecognizerDelegate {
     }
 }
 
-private extension UIInterfaceOrientationMask {
-    var dyPreferredInterfaceOrientation: UIInterfaceOrientation {
-        switch self {
-        case .landscapeLeft:
-            return .landscapeLeft
-        case .landscape, .landscapeRight:
-            return .landscapeRight
-        case .portraitUpsideDown:
-            return .portraitUpsideDown
-        default:
-            return .portrait
-        }
-    }
-}

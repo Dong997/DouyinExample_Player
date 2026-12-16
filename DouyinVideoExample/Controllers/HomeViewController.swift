@@ -21,7 +21,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     private let viewModel: HomeViewModel
     private let videoCache: VideoCaching
 
-    /// 播放器模块配置（UI 组：控件自动隐藏 / 预览节流 / 手势阈值）
+    /// 播放器模块配置（UI 组：预览节流等，由组合根注入）
     private let configuration: PlayerKitConfiguration
     private var cancellables = Set<AnyCancellable>()
 
@@ -40,9 +40,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     /// 当前正在播放视频的 Cell 弱引用
     /// 避免通过 cellForItem(at:) 查找时因 Cell 未就绪/已回收导致封面图无法隐藏
     private weak var currentPlayingCell: VideoCell?
-
-    /// Home 内部假横屏全屏控制器，不触发 present 或系统方向旋转
-    private let inlineFullscreenController = InlineFullscreenVideoController()
 
     /// 导航协调器，由 HomeCoordinator 注入
     weak var coordinator: HomeCoordinator?
@@ -120,8 +117,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
 
         setupUI()
         bindViewModel()
-        // UI 配置从组合根贯穿到内联全屏控制器（控件自动隐藏时长）
-        inlineFullscreenController.uiConfiguration = configuration.ui
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -406,27 +401,43 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         guard viewModel.videos.indices.contains(indexPath.item) else { return }
         guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else { return }
         let video = viewModel.videos[indexPath.item]
-        let aspectRatio = video.aspectRatio ?? 1.0
-        let fullscreenOrientationMask: UIInterfaceOrientationMask = aspectRatio > 1.0 ? .landscapeRight : .portrait
+        let player = viewModel.currentPlayer
+        // 仅用于转场动画方向；全屏期间的方向跟随设备，由 PlayerOrientationGate 控制
+        let presentationMask: UIInterfaceOrientationMask
+        switch view.window?.windowScene?.interfaceOrientation {
+        case .landscapeLeft:
+            presentationMask = .landscapeLeft
+        case .landscapeRight:
+            presentationMask = .landscapeRight
+        default:
+            presentationMask = .portrait
+        }
 
         cell.controlView.updateFullscreenState(isFullScreen: true)
-        inlineFullscreenController.onDismiss = { [weak self] in
+        coordinator?.presentFullscreen(
+            videoURL: video.videoURL,
+            currentTime: player.currentTime,
+            aspectRatio: video.aspectRatio,
+            orientationMask: presentationMask,
+            player: player,
+            originView: cell.playerContainerView
+        ) { [weak self] in
             guard let self else { return }
             if let restoredCell = self.collectionView.cellForItem(at: indexPath) as? VideoCell {
                 restoredCell.controlView.delegate = self
                 restoredCell.controlView.updateFullscreenState(isFullScreen: false)
-                restoredCell.controlView.updateCenterBtnState(.playing)
             }
+            self.restoreAfterFullscreen(at: indexPath)
         }
-        inlineFullscreenController.enter(
-            from: cell.playerContainerView,
-            player: viewModel.currentPlayer,
-            orientationMask: fullscreenOrientationMask
-        )
     }
 
+    /// 把画面从全屏容器迁回原 cell。
+    /// 找不到 cell 就按 index 滚动后再找；仍然找不到则暂停，避免出现"只剩声音"。
     private func restoreAfterFullscreen(at indexPath: IndexPath) {
-        guard viewModel.videos.indices.contains(indexPath.item) else { return }
+        guard viewModel.videos.indices.contains(indexPath.item) else {
+            viewModel.pauseCurrent()
+            return
+        }
         if let cell = collectionView.cellForItem(at: indexPath) as? VideoCell {
             cell.controlView.delegate = self
             viewModel.restoreAfterFullscreen(at: indexPath, containerView: cell.playerContainerView)
@@ -438,6 +449,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
                 cell.controlView.delegate = self
                 viewModel.restoreAfterFullscreen(at: indexPath, containerView: cell.playerContainerView)
                 cell.controlView.updateCenterBtnState(.playing)
+            } else {
+                // 兜底：没有任何可承载画面的容器，暂停播放（不能只留声音）
+                viewModel.pauseCurrent()
+                AppLog.ui.error("Fullscreen restore failed: no cell for index \(indexPath.item), playback paused")
             }
         }
     }

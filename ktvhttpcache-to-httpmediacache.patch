@@ -2341,6 +2341,33 @@ index 81441ae..0000000
 -   type = "0"
 -   version = "2.0">
 -</Bucket>
+diff --git a/DouyinVideoExample/AppDelegate.swift b/DouyinVideoExample/AppDelegate.swift
+index 4c69541..150d68d 100644
+--- a/DouyinVideoExample/AppDelegate.swift
++++ b/DouyinVideoExample/AppDelegate.swift
+@@ -12,12 +12,22 @@ import os.log
+ @main
+ class AppDelegate: UIResponder, UIApplicationDelegate {
+ 
++    /// 方向闸门：默认锁竖屏，仅全屏播放页打开横屏。
++    /// 通过 `SceneDelegate` 注入给组合根，再向下传给全屏控制器（不新增单例）。
++    let orientationGate = PlayerOrientationGate()
++
+     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+         configureAudioSession()
+         NetworkMonitor.shared.start()
+         return true
+     }
+ 
++    /// App 级别方向声明：只有全屏播放页活跃时才允许横屏。
++    /// iOS 16+ 还会与全屏页自身的 `supportedInterfaceOrientations` 取交集，两者一致。
++    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
++        return orientationGate.supportedOrientations
++    }
++
+     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+         return UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+     }
 diff --git a/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift b/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
 index ed6b5bb..136dcdd 100644
 --- a/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
@@ -3167,11 +3194,64 @@ index 9e5d2ce..c507bce 100644
              return false
          }
          let location = panGesture.location(in: hostView)
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
+index d9370af..ad310e1 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
+@@ -143,8 +143,8 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+     }
+     
+     /// 执行退出动画：
+-    /// - 横屏全屏时，进行旋转 + 淡出
+-    /// - 竖屏全屏时，缩放回原始小窗位置或直接淡出
++    /// - 原 cell 仍可见：快照飞回该 cell 的当前位置（画面随后由退出回调迁回容器）
++    /// - 原 cell 已回收/不可见：退化为淡出缩放
+     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
+         guard
+             let containerView = transitionContext.containerView as UIView?,
+@@ -165,6 +165,31 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+         containerView.insertSubview(toView, belowSubview: fromView)
+         containerView.insertSubview(dimmingView, belowSubview: fromView)
+ 
++        // 回到原位置的路径：快照形变到原 cell 当前 frame
++        if let originView, originView.window != nil,
++           let snapshot = fromView.snapshotView(afterScreenUpdates: false) {
++            let targetFrame = originView.convert(originView.bounds, to: containerView)
++            snapshot.frame = containerView.bounds
++            snapshot.layer.masksToBounds = true
++            containerView.addSubview(snapshot)
++            fromView.isHidden = true
++
++            UIView.animate(
++                withDuration: animationDuration,
++                delay: 0,
++                options: [.curveEaseInOut, .beginFromCurrentState]
++            ) {
++                dimmingView.alpha = 0
++                snapshot.frame = targetFrame
++            } completion: { finished in
++                snapshot.removeFromSuperview()
++                dimmingView.removeFromSuperview()
++                fromView.isHidden = false
++                transitionContext.completeTransition(finished && !transitionContext.transitionWasCancelled)
++            }
++            return
++        }
++
+         UIView.animate(
+             withDuration: animationDuration,
+             delay: 0,
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index f3ae012..34166b0 100644
+index f3ae012..9dcd022 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -16,6 +16,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -1,4 +1,5 @@
+ import UIKit
++import AVFoundation
+ import SnapKit
+ import os.log
+ 
+@@ -16,12 +17,19 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
      /// 播放器依赖，由外部注入
      /// 使用 DYVideoPlayerSession 协议，支持容器迁移、URL 比对等全屏场景所需能力
      private var player: DYVideoPlayerSession
@@ -3181,8 +3261,21 @@ index f3ae012..34166b0 100644
 +    private let uiConfiguration: PlayerKitConfiguration.UI
      /// 缓存播放编排（与列表共用同一实现，保证单一控制流）
      private let playback: DYPlaybackCoordinating
-     /// 全屏时支持的屏幕方向，默认横屏
-@@ -99,7 +103,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+-    /// 全屏时支持的屏幕方向，默认横屏
+-    private let fullscreenOrientationMask: UIInterfaceOrientationMask
+-    /// 当前对系统声明的屏幕方向，用于退出全屏时切回竖屏
+-    private var activeOrientationMask: UIInterfaceOrientationMask
++    /// 方向闸门：全屏期间打开横屏，其余页面锁竖屏（由组合根注入）
++    private let orientationGate: PlayerOrientationGate
++    /// 退出流程状态：回正 → dismiss 只允许执行一次
++    private var isExiting = false
++    private var hasDismissed = false
++    private var pendingDismissAfterRotation = false
++    private var dismissFallbackWorkItem: DispatchWorkItem?
+     /// 退出全屏时的回调，用于通知外部恢复状态
+     var onDismiss: (() -> Void)?
+     
+@@ -99,36 +107,53 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
      /// 滑动调节亮度、音量、进度时的提示浮层
      private let gestureHUDView = FullscreenGestureHUDView()
      /// 画面滑动手势控制器
@@ -3194,24 +3287,55 @@ index f3ae012..34166b0 100644
  
      /// 控制器释放时的日志，便于排查内存是否正确释放
      deinit {
-@@ -120,13 +127,15 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
++        // 兜底：任何异常路径离开时都要复位闸门，避免列表页残留横屏能力。
++        // 订阅句柄随属性释放自动注销；通知观察者需要手动移除。
++        orientationGate.exitFullscreen()
++        NotificationCenter.default.removeObserver(self)
++        controlsAutoHideTimer?.invalidate()
++        dismissFallbackWorkItem?.cancel()
+         AppLog.ui.debug("FullscreenVideoViewController deinit")
+     }
+ 
+     // MARK: - Initialization
+     
+     /// 初始化全屏播放控制器
++    ///
++    /// 方向语义：进入后跟随设备——竖着拿就是竖屏全屏，横过来自动切横向全屏。
++    /// 方向声明不在这里指定，统一由 `PlayerOrientationGate` + 本控制器的
++    /// `supportedInterfaceOrientations` 决定。
+     /// - Parameters:
+     ///   - videoURL: 视频播放地址
+     ///   - currentTime: 初始播放进度，单位秒
+     ///   - aspectRatio: 视频宽高比信息
+-    ///   - fullscreenOrientationMask: 全屏支持的屏幕方向
++    ///   - player: 播放器会话
++    ///   - playback: 播放编排
++    ///   - uiConfiguration: 交互侧配置（自动隐藏时长 / 手势阈值）
++    ///   - orientationGate: 方向闸门
+     init(
+         videoURL: URL,
+         currentTime: TimeInterval,
          aspectRatio: Double?,
-         fullscreenOrientationMask: UIInterfaceOrientationMask = .landscapeRight,
+-        fullscreenOrientationMask: UIInterfaceOrientationMask = .landscapeRight,
          player: DYVideoPlayerSession,
 -        playback: DYPlaybackCoordinating
 +        playback: DYPlaybackCoordinating,
-+        uiConfiguration: PlayerKitConfiguration.UI = .init()
++        uiConfiguration: PlayerKitConfiguration.UI = .init(),
++        orientationGate: PlayerOrientationGate
      ) {
          self.videoURL = videoURL
          self.currentTime = currentTime
          self.aspectRatio = aspectRatio
          self.player = player
          self.playback = playback
+-        self.fullscreenOrientationMask = fullscreenOrientationMask
+-        self.activeOrientationMask = fullscreenOrientationMask
 +        self.uiConfiguration = uiConfiguration
-         self.fullscreenOrientationMask = fullscreenOrientationMask
-         self.activeOrientationMask = fullscreenOrientationMask
++        self.orientationGate = orientationGate
          super.init(nibName: nil, bundle: nil)
-@@ -162,7 +171,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         self.modalPresentationStyle = .fullScreen
+     }
+@@ -162,30 +187,36 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          view.addGestureRecognizer(singleTapGesture)
          view.addGestureRecognizer(doubleTapGesture)
          centerPlayButton.addTarget(self, action: #selector(handleCenterPlayButtonTapped), for: .touchUpInside)
@@ -3219,8 +3343,240 @@ index f3ae012..34166b0 100644
 +        playerSubscription = player.multicastDelegate.subscribe(self)
          currentSpeed = playback.configuration.playbackRate
          updateSpeedButtonTitle()
++        registerSystemInterruptionObservers()
          playVideo()
-@@ -335,7 +344,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     }
+ 
+-    /// 视图即将显示，此处预留扩展
++    /// 全屏期间才允许横屏；进入时不强制方向，完全跟随设备
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
+-        requestInterfaceOrientation(fullscreenOrientationMask)
++        orientationGate.enterFullscreen()
++        setNeedsUpdateOfSupportedInterfaceOrientations()
++        updateCloseButtonLayout()
+     }
+     
+-    /// 视图已经显示，此处预留扩展
+     override func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
+-        requestInterfaceOrientation(fullscreenOrientationMask)
++        // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
++        setNeedsUpdateOfSupportedInterfaceOrientations()
+         updateCloseButtonLayout()
++        showControls(animated: false)
++        scheduleControlsAutoHide()
+     }
+ 
+-    /// 视图即将消失，此处预留扩展
++    /// 任何退出路径（正常 dismiss / 被外部移除）都要复位闸门
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
+-        if isBeingDismissed {
+-            requestInterfaceOrientation(.portrait)
++        if isBeingDismissed || isMovingFromParent {
++            orientationGate.exitFullscreen()
++            setNeedsUpdateOfSupportedInterfaceOrientations()
+         }
+     }
+ 
+@@ -199,10 +230,16 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         updateCloseButtonLayout()
+     }
+ 
++    /// 竖屏全屏 ↔ 横向全屏切换：按新安全区重排；若正在退出则回正完成后立即 dismiss
+     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+         super.viewWillTransition(to: size, with: coordinator)
+         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+-            self?.updateCloseButtonLayout()
++            guard let self else { return }
++            self.updateCloseButtonLayout()
++            // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
++            if self.pendingDismissAfterRotation, size.height >= size.width {
++                self.performDismiss()
++            }
+         }
+     }
+     
+@@ -211,13 +248,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         return true
+     }
+ 
+-    /// 返回全屏播放时支持的屏幕方向
++    /// 状态栏交给系统：全屏时隐藏（不再使用已废弃的 UIApplication.setStatusBarHidden）
++    override var prefersStatusBarHidden: Bool {
++        return true
++    }
++
++    /// 全屏期间声明全向（不含倒置）；退出流程一开始就只声明竖屏，保证回正不被拦住
+     var dySupportedOrientations: UIInterfaceOrientationMask {
+-        return activeOrientationMask
++        return isExiting ? .portrait : .allButUpsideDown
+     }
+ 
+     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+-        return activeOrientationMask
++        return isExiting ? .portrait : .allButUpsideDown
+     }
+ 
+     override var shouldAutorotate: Bool {
+@@ -225,27 +267,133 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     }
+ 
+     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
+-        return activeOrientationMask.dyPreferredInterfaceOrientation
++        // 跟随设备：present 时保持当前方向，不强制转屏
++        return view.window?.windowScene?.interfaceOrientation ?? .portrait
+     }
+ 
+     // MARK: - Private Methods
+ 
+-    private func requestInterfaceOrientation(_ orientationMask: UIInterfaceOrientationMask) {
+-        activeOrientationMask = orientationMask
++    /// 当前界面方向对应的 mask，用于竖屏全屏 / 横向全屏共用同一套安全区计算
++    private var currentOrientationMask: UIInterfaceOrientationMask {
++        if let scene = view.window?.windowScene {
++            switch scene.interfaceOrientation {
++            case .landscapeLeft: return .landscapeLeft
++            case .landscapeRight: return .landscapeRight
++            case .portraitUpsideDown: return .portraitUpsideDown
++            default: return .portrait
++            }
++        }
++        return view.bounds.height >= view.bounds.width ? .portrait : .landscapeRight
++    }
++
++    // MARK: - Exit（先回正，再 dismiss）
++
++    /// 退出全屏
++    ///
++    /// 顺序固定：归还长按倍速 → 关闸门 + 只声明竖屏 → 等待几何真正回正 → dismiss。
++    /// 同步点不靠延时：iOS 16+ 用 `requestGeometryUpdate` 的 errorHandler 与
++    /// `viewWillTransition` 完成回调；低版本用 `UIDevice` 方向 + `attemptRotationToDeviceOrientation()`，
++    /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
++    private func beginExit() {
++        guard !isExiting, !hasDismissed else { return }
++        isExiting = true
++        cancelControlsAutoHide()
++        hideSpeedSelector()
++        if isFastPlayingByLongPress {
++            isFastPlayingByLongPress = false
++            player.setPlaybackRate(currentSpeed)
++            speedTipView.hideSpeedView()
++        }
++        orientationGate.exitFullscreen()
++        setNeedsUpdateOfSupportedInterfaceOrientations()
++
++        if isPortraitLayout {
++            performDismiss()
++        } else {
++            requestPortraitBeforeDismiss()
++        }
++    }
++
++    private var isPortraitLayout: Bool {
++        return view.bounds.height >= view.bounds.width
++    }
++
++    private func requestPortraitBeforeDismiss() {
++        pendingDismissAfterRotation = true
+         if #available(iOS 16.0, *) {
+-            setNeedsUpdateOfSupportedInterfaceOrientations()
+-            view.window?.windowScene?.requestGeometryUpdate(
+-                .iOS(interfaceOrientations: orientationMask),
+-                errorHandler: nil
+-            )
++            guard let scene = view.window?.windowScene else {
++                performDismiss()
++                return
++            }
++            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
++                // 回正失败（窗口不可用/系统拒绝）：直接退出，不能卡在全屏
++                self?.performDismiss()
++            }
+         } else {
+-            UIDevice.current.setValue(
+-                orientationMask.dyPreferredInterfaceOrientation.rawValue,
+-                forKey: "orientation"
+-            )
++            UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
+             UIViewController.attemptRotationToDeviceOrientation()
+         }
+-        updateCloseButtonLayout()
++        let workItem = DispatchWorkItem { [weak self] in
++            self?.performDismiss()
++        }
++        dismissFallbackWorkItem = workItem
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: workItem)
++    }
++
++    private func performDismiss() {
++        guard !hasDismissed else { return }
++        hasDismissed = true
++        pendingDismissAfterRotation = false
++        dismissFallbackWorkItem?.cancel()
++        dismissFallbackWorkItem = nil
++        dismiss(animated: true) { [weak self] in
++            guard let self else { return }
++            self.onDismiss?()
++            self.onDismiss = nil
++        }
++    }
++
++    private func hideSpeedSelector() {
++        isSpeedSelectorVisible = false
++        speedSelectorContainerView.isHidden = true
++    }
++
++    // MARK: - 系统中断（来电 / 切后台 / 锁屏）
++
++    private func registerSystemInterruptionObservers() {
++        let center = NotificationCenter.default
++        center.addObserver(
++            self,
++            selector: #selector(handleAppWillResignActive),
++            name: UIApplication.willResignActiveNotification,
++            object: nil
++        )
++        center.addObserver(
++            self,
++            selector: #selector(handleAudioSessionInterruption(_:)),
++            name: AVAudioSession.interruptionNotification,
++            object: nil
++        )
++    }
++
++    @objc private func handleAppWillResignActive() {
++        // 切后台、锁屏、来电、下拉控制中心都会走到这里
++        pauseForSystemEvent(reason: "willResignActive")
++    }
++
++    @objc private func handleAudioSessionInterruption(_ notification: Notification) {
++        guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
++              AVAudioSession.InterruptionType(rawValue: rawType) == .began else { return }
++        pauseForSystemEvent(reason: "audioInterruption")
++    }
++
++    /// 只暂停并亮出控件，不自动恢复播放（避免回前台/挂断后突然出声）
++    private func pauseForSystemEvent(reason: String) {
++        guard player.state == .playing else { return }
++        player.pause()
++        AppLog.player.info("Fullscreen paused by system event: \(reason)")
++        showControls(animated: false)
++        cancelControlsAutoHide()
+     }
+     
+     /// 构建全屏播放页面的 UI 结构与约束
+@@ -321,7 +469,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         guard closeButton.superview != nil else { return }
+         let layout = DYLayoutMetrics.fullscreenCloseButtonLayout(
+             for: self,
+-            orientationMask: activeOrientationMask
++            orientationMask: currentOrientationMask
+         )
+         closeButton.snp.remakeConstraints { make in
+             make.leading.equalToSuperview().offset(layout.leading)
+@@ -335,7 +483,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          updatePlaybackConfiguration { configuration in
              configuration.videoGravity = .aspectFit
          }
@@ -3229,7 +3585,20 @@ index f3ae012..34166b0 100644
      }
  
      private func updatePlaybackConfiguration(_ update: (inout DYVideoPlayerConfiguration) -> Void) {
-@@ -574,7 +583,7 @@ extension FullscreenVideoViewController {
+@@ -345,10 +493,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     }
+     
+     @objc private func handleClose() {
+-        dismiss(animated: true) { [weak self] in
+-            self?.onDismiss?()
+-            self?.onDismiss = nil
+-        }
++        // 先回正再 dismiss（细节见 beginExit）
++        beginExit()
+     }
+ }
+ 
+@@ -574,7 +720,7 @@ extension FullscreenVideoViewController {
      /// 重新开启控制层的自动隐藏定时器
      private func scheduleControlsAutoHide() {
          cancelControlsAutoHide()
@@ -3238,50 +3607,713 @@ index f3ae012..34166b0 100644
              self?.hideControls(animated: true)
          }
      }
+@@ -704,17 +850,3 @@ extension FullscreenVideoViewController: UIGestureRecognizerDelegate {
+     }
+ }
+ 
+-private extension UIInterfaceOrientationMask {
+-    var dyPreferredInterfaceOrientation: UIInterfaceOrientation {
+-        switch self {
+-        case .landscapeLeft:
+-            return .landscapeLeft
+-        case .landscape, .landscapeRight:
+-            return .landscapeRight
+-        case .portraitUpsideDown:
+-            return .portraitUpsideDown
+-        default:
+-            return .portrait
+-        }
+-    }
+-}
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenControlsView.swift b/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenControlsView.swift
+deleted file mode 100644
+index 7483065..0000000
+--- a/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenControlsView.swift
++++ /dev/null
+@@ -1,287 +0,0 @@
+-import UIKit
+-
+-/// 内联全屏控制层，负责按钮、进度条、倍速面板和提示 UI。
+-final class InlineFullscreenControlsView: UIView {
+-
+-    var onClose: (() -> Void)?
+-    var onPlayPause: (() -> Void)?
+-    var onSpeedSelected: ((Float) -> Void)?
+-    var onProgressDragStart: (() -> Void)?
+-    var onProgressChanged: ((CGFloat) -> Void)?
+-    var onProgressEnded: ((CGFloat) -> Void)?
+-
+-    private let closeButton = UIButton(type: .custom)
+-    private let progressBar = VideoProgressBar()
+-    private let timeLabel = UILabel()
+-    private let speedButton = UIButton(type: .system)
+-    private let speedSelectorContainerView = UIView()
+-    private let centerPlayButton = UIButton(type: .custom)
+-    private let speedTipView = ShortPlayerSpeedTipView()
+-
+-    private let speedOptions: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+-    private let centerPlayPlayImage = UIImage(named: "longvideo_icon_play")
+-    private let centerPlayPauseImage = UIImage(named: "longvideo_icon_pause")
+-    private var isSpeedSelectorVisible = false
+-
+-    private(set) var isVisible = false
+-    private var currentSpeed: Float = 1.0
+-
+-    override init(frame: CGRect) {
+-        super.init(frame: frame)
+-        setupUI()
+-    }
+-
+-    required init?(coder: NSCoder) {
+-        super.init(coder: coder)
+-        setupUI()
+-    }
+-
+-    override func layoutSubviews() {
+-        super.layoutSubviews()
+-        layoutControls(in: bounds)
+-    }
+-
+-    func configure(currentSpeed: Float) {
+-        self.currentSpeed = currentSpeed
+-        updateSpeedButtonTitle()
+-    }
+-
+-    func show(animated: Bool) {
+-        isVisible = true
+-        isUserInteractionEnabled = true
+-        centerPlayButton.isHidden = false
+-        let updates = { self.alpha = 1 }
+-        if animated {
+-            UIView.animate(withDuration: 0.25, animations: updates)
+-        } else {
+-            updates()
+-        }
+-    }
+-
+-    func hide(animated: Bool) {
+-        isVisible = false
+-        isUserInteractionEnabled = false
+-        isSpeedSelectorVisible = false
+-        speedSelectorContainerView.isHidden = true
+-        centerPlayButton.isHidden = true
+-        let updates = { self.alpha = 0 }
+-        if animated {
+-            UIView.animate(withDuration: 0.25, animations: updates)
+-        } else {
+-            updates()
+-        }
+-    }
+-
+-    func updatePlaybackState(_ state: DYPlayerState?) {
+-        switch state {
+-        case .playing:
+-            centerPlayButton.setImage(centerPlayPauseImage, for: .normal)
+-        default:
+-            centerPlayButton.setImage(centerPlayPlayImage, for: .normal)
+-        }
+-        centerPlayButton.isHidden = !isVisible
+-    }
+-
+-    func updateProgress(currentTime: Double, totalTime: Double) {
+-        guard totalTime > 0 else {
+-            progressBar.updateProgress(to: 0)
+-            timeLabel.text = "00:00/00:00"
+-            return
+-        }
+-        progressBar.updateProgress(to: CGFloat(currentTime / totalTime))
+-        updateTimeLabel(currentTime: currentTime, totalTime: totalTime)
+-    }
+-
+-    func updateTimeLabel(currentTime: Double, totalTime: Double) {
+-        timeLabel.text = "\(Self.formatTime(currentTime))/\(Self.formatTime(totalTime))"
+-    }
+-
+-    func updateBuffer(to progress: CGFloat) {
+-        progressBar.updateBuffer(to: progress)
+-    }
+-
+-    func startLoading() {
+-        progressBar.startLoading()
+-    }
+-
+-    func finishLoading() {
+-        progressBar.finishLoading()
+-    }
+-
+-    func showSpeedTip() {
+-        speedTipView.showSpeedView(tip: "2倍速")
+-    }
+-
+-    func hideSpeedTip() {
+-        speedTipView.hideSpeedView()
+-    }
+-
+-    func containsControl(_ view: UIView) -> Bool {
+-        let excludedViews: [UIView] = [
+-            centerPlayButton,
+-            closeButton,
+-            progressBar,
+-            speedButton,
+-            speedSelectorContainerView
+-        ]
+-        return excludedViews.contains { excludedView in
+-            view === excludedView || view.isDescendant(of: excludedView)
+-        }
+-    }
+-
+-    private func setupUI() {
+-        backgroundColor = .clear
+-        alpha = 0
+-        isUserInteractionEnabled = false
+-
+-        closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
+-        closeButton.tintColor = .white
+-        closeButton.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+-        closeButton.layer.cornerRadius = 20
+-        closeButton.addTarget(self, action: #selector(handleCloseTapped), for: .touchUpInside)
+-
+-        progressBar.progressColor = .white
+-        progressBar.bufferColor = UIColor.white.withAlphaComponent(0.5)
+-        progressBar.trackColor = UIColor.white.withAlphaComponent(0.2)
+-        progressBar.didBeginDragging = { [weak self] in
+-            self?.onProgressDragStart?()
+-        }
+-        progressBar.didChangeProgress = { [weak self] progress in
+-            self?.onProgressChanged?(progress)
+-        }
+-        progressBar.didEndDragging = { [weak self] progress in
+-            self?.onProgressEnded?(progress)
+-        }
+-
+-        timeLabel.textColor = .white
+-        timeLabel.font = UIFont.systemFont(ofSize: 12)
+-        timeLabel.textAlignment = .left
+-        timeLabel.text = "00:00/00:00"
+-
+-        speedButton.setTitleColor(.white, for: .normal)
+-        speedButton.titleLabel?.font = UIFont.systemFont(ofSize: 12)
+-        speedButton.addTarget(self, action: #selector(handleSpeedButtonTapped), for: .touchUpInside)
+-
+-        speedSelectorContainerView.isHidden = true
+-        speedSelectorContainerView.backgroundColor = UIColor.black.withAlphaComponent(0.8)
+-        speedSelectorContainerView.layer.cornerRadius = 8
+-        setupSpeedSelector()
+-
+-        centerPlayButton.setImage(centerPlayPlayImage, for: .normal)
+-        centerPlayButton.tintColor = .white
+-        centerPlayButton.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+-        centerPlayButton.layer.cornerRadius = 32
+-        centerPlayButton.isHidden = true
+-        centerPlayButton.addTarget(self, action: #selector(handleCenterPlayTapped), for: .touchUpInside)
+-
+-        addSubview(centerPlayButton)
+-        addSubview(progressBar)
+-        addSubview(timeLabel)
+-        addSubview(speedButton)
+-        addSubview(speedSelectorContainerView)
+-        addSubview(closeButton)
+-        addSubview(speedTipView)
+-        updateSpeedButtonTitle()
+-    }
+-
+-    private func setupSpeedSelector() {
+-        let stackView = UIStackView()
+-        stackView.axis = .vertical
+-        stackView.alignment = .fill
+-        stackView.distribution = .fillEqually
+-        stackView.spacing = 4
+-        speedSelectorContainerView.addSubview(stackView)
+-        stackView.translatesAutoresizingMaskIntoConstraints = false
+-        NSLayoutConstraint.activate([
+-            stackView.leadingAnchor.constraint(equalTo: speedSelectorContainerView.leadingAnchor, constant: 8),
+-            stackView.trailingAnchor.constraint(equalTo: speedSelectorContainerView.trailingAnchor, constant: -8),
+-            stackView.topAnchor.constraint(equalTo: speedSelectorContainerView.topAnchor, constant: 8),
+-            stackView.bottomAnchor.constraint(equalTo: speedSelectorContainerView.bottomAnchor, constant: -8)
+-        ])
+-
+-        for (index, speed) in speedOptions.enumerated() {
+-            let button = UIButton(type: .system)
+-            button.setTitle(String(format: "%.2fx", speed), for: .normal)
+-            button.setTitleColor(.white, for: .normal)
+-            button.titleLabel?.font = UIFont.systemFont(ofSize: 12)
+-            button.tag = index
+-            button.addTarget(self, action: #selector(handleSpeedOptionTapped(_:)), for: .touchUpInside)
+-            stackView.addArrangedSubview(button)
+-        }
+-    }
+-
+-    private func layoutControls(in bounds: CGRect) {
+-        closeButton.frame = CGRect(x: 48, y: 18, width: 40, height: 40)
+-        let horizontalInset: CGFloat = 44
+-        let progressY = bounds.height - 26
+-        progressBar.frame = CGRect(
+-            x: horizontalInset,
+-            y: progressY,
+-            width: max(0, bounds.width - horizontalInset * 2),
+-            height: 2
+-        )
+-        timeLabel.frame = CGRect(
+-            x: horizontalInset,
+-            y: progressY - 26,
+-            width: 140,
+-            height: 18
+-        )
+-        speedButton.frame = CGRect(
+-            x: max(horizontalInset, bounds.width - horizontalInset - 54),
+-            y: progressY - 30,
+-            width: 54,
+-            height: 26
+-        )
+-        speedSelectorContainerView.frame = CGRect(
+-            x: max(horizontalInset, bounds.width - horizontalInset - 70),
+-            y: progressY - 30 - 8 - 152,
+-            width: 70,
+-            height: 152
+-        )
+-        centerPlayButton.frame = CGRect(
+-            x: bounds.midX - 32,
+-            y: bounds.midY - 32,
+-            width: 64,
+-            height: 64
+-        )
+-        speedTipView.frame = CGRect(
+-            x: bounds.midX - ShortPlayerSpeedTipView.viewWidth / 2,
+-            y: progressY - 20 - ShortPlayerSpeedTipView.viewHeight,
+-            width: ShortPlayerSpeedTipView.viewWidth,
+-            height: ShortPlayerSpeedTipView.viewHeight
+-        )
+-    }
+-
+-    private func updateSpeedButtonTitle() {
+-        speedButton.setTitle(String(format: "%.2fx", currentSpeed), for: .normal)
+-    }
+-
+-    private static func formatTime(_ time: Double) -> String {
+-        guard time.isFinite else { return "00:00" }
+-        let seconds = max(0, Int(time))
+-        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+-    }
+-
+-    @objc private func handleCloseTapped() {
+-        onClose?()
+-    }
+-
+-    @objc private func handleCenterPlayTapped() {
+-        onPlayPause?()
+-    }
+-
+-    @objc private func handleSpeedButtonTapped() {
+-        isSpeedSelectorVisible.toggle()
+-        speedSelectorContainerView.isHidden = !isSpeedSelectorVisible
+-    }
+-
+-    @objc private func handleSpeedOptionTapped(_ sender: UIButton) {
+-        let index = sender.tag
+-        guard index >= 0, index < speedOptions.count else { return }
+-        currentSpeed = speedOptions[index]
+-        updateSpeedButtonTitle()
+-        isSpeedSelectorVisible = false
+-        speedSelectorContainerView.isHidden = true
+-        onSpeedSelected?(currentSpeed)
+-    }
+-}
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift b/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift
-index 47bcd30..a61d450 100644
+deleted file mode 100644
+index 47bcd30..0000000
 --- a/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift
-+++ b/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift
-@@ -5,6 +5,12 @@ import UIKit
- final class InlineFullscreenVideoController: NSObject {
- 
-     private weak var player: DYVideoPlayerSession?
-+
-+    /// 事件订阅句柄：置 nil 即注销，避免全屏退出后仍收到播放器事件
-+    private var playerSubscription: DYVideoPlayerSubscription?
-+
-+    /// 交互侧配置（控件自动隐藏时长），由列表层（HomeViewController）注入
-+    var uiConfiguration: PlayerKitConfiguration.UI = .init()
-     private weak var originView: UIView?
-     private weak var window: UIWindow?
- 
-@@ -89,7 +95,7 @@ final class InlineFullscreenVideoController: NSObject {
- 
-         player.setVideoGravity(.aspectFit)
-         player.updateContainer(playerContainerView)
++++ /dev/null
+@@ -1,390 +0,0 @@
+-import UIKit
+-
+-/// Home 内部的假横屏全屏控制器。
+-/// 不 present、不触发系统方向变化，只在当前 window 上方创建浮层并旋转播放器容器。
+-final class InlineFullscreenVideoController: NSObject {
+-
+-    private weak var player: DYVideoPlayerSession?
+-    private weak var originView: UIView?
+-    private weak var window: UIWindow?
+-
+-    private var overlayView: UIView?
+-    private var dimmingView: UIView?
+-    private var contentContainerView: UIView?
+-    private var playerContainerView: UIView?
+-    private var controlsView: InlineFullscreenControlsView?
+-
+-    private var restoreVideoGravity: DYVideoGravity = .aspectFit
+-    private var isAnimating = false
+-    private var isPresented = false
+-    private var isDraggingProgress = false
+-    private var isFastPlayingByLongPress = false
+-    private var currentSpeed: Float = 1.0
+-    private var controlsAutoHideTimer: Timer?
+-    private var originFrameInWindow: CGRect = .zero
+-    private var targetBounds: CGRect = .zero
+-    private var targetCenter: CGPoint = .zero
+-    private var targetTransform: CGAffineTransform = .identity
+-    private var targetRotationAngle: CGFloat = 0
+-    private var statusBarWasHiddenBeforeEnter = false
+-    private var restoreStatusBarWorkItem: DispatchWorkItem?
+-
+-    var onDismiss: (() -> Void)?
+-
+-    func enter(
+-        from originView: UIView,
+-        player: DYVideoPlayerSession,
+-        orientationMask: UIInterfaceOrientationMask
+-    ) {
+-        guard !isAnimating, !isPresented, let window = originView.window else { return }
+-
+-        self.player = player
+-        self.originView = originView
+-        self.window = window
+-        restoreVideoGravity = player.videoGravity
+-        currentSpeed = player.playbackRate
+-        originFrameInWindow = originView.convert(originView.bounds, to: window)
+-        configureTargetGeometry(in: window.bounds, orientationMask: orientationMask)
+-        hideStatusBarForFullscreen()
+-
+-        let overlayView = UIView(frame: window.bounds)
+-        overlayView.backgroundColor = .clear
+-        overlayView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-
+-        let dimmingView = UIView(frame: overlayView.bounds)
+-        dimmingView.backgroundColor = .black
+-        dimmingView.alpha = 0
+-        dimmingView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-
+-        let contentContainerView = UIView(frame: .zero)
+-        contentContainerView.backgroundColor = .clear
+-        contentContainerView.clipsToBounds = true
+-        contentContainerView.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+-        contentContainerView.bounds = targetBounds
+-        contentContainerView.center = CGPoint(x: originFrameInWindow.midX, y: originFrameInWindow.midY)
+-        contentContainerView.transform = collapsedTransform(for: originFrameInWindow)
+-
+-        let playerContainerView = UIView(frame: contentContainerView.bounds)
+-        playerContainerView.backgroundColor = .clear
+-        playerContainerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-
+-        let controlsView = InlineFullscreenControlsView(frame: contentContainerView.bounds)
+-        controlsView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-        controlsView.configure(currentSpeed: currentSpeed)
+-
+-        contentContainerView.addSubview(playerContainerView)
+-        contentContainerView.addSubview(controlsView)
+-        overlayView.addSubview(dimmingView)
+-        overlayView.addSubview(contentContainerView)
+-        window.addSubview(overlayView)
+-
+-        self.overlayView = overlayView
+-        self.dimmingView = dimmingView
+-        self.contentContainerView = contentContainerView
+-        self.playerContainerView = playerContainerView
+-        self.controlsView = controlsView
+-
+-        configureControlCallbacks(controlsView)
+-        installPlaybackGestures(on: contentContainerView)
+-
+-        player.setVideoGravity(.aspectFit)
+-        player.updateContainer(playerContainerView)
 -        player.multicastDelegate.add(self)
-+        playerSubscription = player.multicastDelegate.subscribe(self)
-         updateProgress(currentTime: player.currentTime, totalTime: player.duration)
- 
-         animateEnter()
-@@ -157,7 +163,7 @@ final class InlineFullscreenVideoController: NSObject {
-                 player.resume()
-             }
-         }
+-        updateProgress(currentTime: player.currentTime, totalTime: player.duration)
+-
+-        animateEnter()
+-    }
+-
+-    func exit(to restoreView: UIView?) {
+-        guard !isAnimating, isPresented, let contentContainerView else { return }
+-
+-        let fallbackFrame = originFrameInWindow
+-        let restoreFrame = restoreView?.window.flatMap { window in
+-            restoreView?.convert(restoreView?.bounds ?? .zero, to: window)
+-        } ?? fallbackFrame
+-
+-        isAnimating = true
+-        hideOverlayControls(animated: false)
+-        dimmingView?.alpha = 0
+-
+-        contentContainerView.bounds = CGRect(origin: .zero, size: restoreFrame.size)
+-        contentContainerView.center = targetCenter
+-        contentContainerView.transform = CGAffineTransform(rotationAngle: targetRotationAngle)
+-        playerContainerView?.frame = contentContainerView.bounds
+-        controlsView?.frame = contentContainerView.bounds
+-
+-        UIView.animate(
+-            withDuration: 0.46,
+-            delay: 0,
+-            usingSpringWithDamping: 0.95,
+-            initialSpringVelocity: 0.15,
+-            options: [.curveEaseInOut, .beginFromCurrentState]
+-        ) {
+-            contentContainerView.center = CGPoint(x: restoreFrame.midX, y: restoreFrame.midY)
+-            contentContainerView.transform = .identity
+-        } completion: { _ in
+-            self.finishExit(to: restoreView)
+-        }
+-    }
+-
+-    private func animateEnter() {
+-        guard let contentContainerView else { return }
+-        isAnimating = true
+-
+-        UIView.animate(
+-            withDuration: 0.52,
+-            delay: 0,
+-            usingSpringWithDamping: 0.93,
+-            initialSpringVelocity: 0.2,
+-            options: [.curveEaseInOut, .beginFromCurrentState]
+-        ) {
+-            self.dimmingView?.alpha = 1
+-            contentContainerView.center = self.targetCenter
+-            contentContainerView.transform = self.targetTransform
+-        } completion: { _ in
+-            self.isAnimating = false
+-            self.isPresented = true
+-            self.showOverlayControls()
+-            self.scheduleControlsAutoHide()
+-        }
+-    }
+-
+-    private func finishExit(to restoreView: UIView?) {
+-        if let restoreView, let player {
+-            player.updateContainer(restoreView)
+-            player.setVideoGravity(restoreVideoGravity)
+-            if player.state != .playing {
+-                player.resume()
+-            }
+-        }
 -        player?.multicastDelegate.remove(self)
-+        playerSubscription = nil
-         controlsAutoHideTimer?.invalidate()
- 
-         overlayView?.removeFromSuperview()
-@@ -270,7 +276,7 @@ final class InlineFullscreenVideoController: NSObject {
- 
-     private func scheduleControlsAutoHide() {
-         cancelControlsAutoHide()
+-        controlsAutoHideTimer?.invalidate()
+-
+-        overlayView?.removeFromSuperview()
+-        overlayView = nil
+-        dimmingView = nil
+-        contentContainerView = nil
+-        playerContainerView = nil
+-        controlsView = nil
+-        isDraggingProgress = false
+-        isFastPlayingByLongPress = false
+-        controlsAutoHideTimer = nil
+-        isAnimating = false
+-        isPresented = false
+-
+-        onDismiss?()
+-        restoreStatusBarAfterExit()
+-    }
+-
+-    private func configureTargetGeometry(
+-        in bounds: CGRect,
+-        orientationMask: UIInterfaceOrientationMask
+-    ) {
+-        targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+-        if orientationMask.dyInlineIsLandscape {
+-            targetBounds = CGRect(origin: .zero, size: CGSize(width: bounds.height, height: bounds.width))
+-            targetRotationAngle = orientationMask == .landscapeLeft ? -.pi / 2 : .pi / 2
+-            targetTransform = CGAffineTransform(rotationAngle: targetRotationAngle)
+-        } else {
+-            targetBounds = CGRect(origin: .zero, size: bounds.size)
+-            targetRotationAngle = 0
+-            targetTransform = .identity
+-        }
+-    }
+-
+-    private func collapsedTransform(for frame: CGRect) -> CGAffineTransform {
+-        guard targetBounds.width > 0, targetBounds.height > 0 else { return .identity }
+-        return CGAffineTransform(
+-            scaleX: frame.width / targetBounds.width,
+-            y: frame.height / targetBounds.height
+-        )
+-    }
+-
+-    private func hideStatusBarForFullscreen() {
+-        restoreStatusBarWorkItem?.cancel()
+-        restoreStatusBarWorkItem = nil
+-        statusBarWasHiddenBeforeEnter = UIApplication.shared.isStatusBarHidden
+-        UIApplication.shared.setStatusBarHidden(true, with: .none)
+-    }
+-
+-    private func restoreStatusBarAfterExit() {
+-        restoreStatusBarWorkItem?.cancel()
+-        let shouldHideStatusBar = statusBarWasHiddenBeforeEnter
+-        let workItem = DispatchWorkItem {
+-            UIApplication.shared.setStatusBarHidden(shouldHideStatusBar, with: .none)
+-        }
+-        restoreStatusBarWorkItem = workItem
+-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: workItem)
+-    }
+-
+-    private func configureControlCallbacks(_ controlsView: InlineFullscreenControlsView) {
+-        controlsView.onClose = { [weak self] in
+-            self?.exit(to: self?.originView)
+-        }
+-        controlsView.onPlayPause = { [weak self] in
+-            self?.togglePlayPause()
+-        }
+-        controlsView.onSpeedSelected = { [weak self] speed in
+-            guard let self else { return }
+-            self.currentSpeed = speed
+-            self.player?.setPlaybackRate(speed)
+-            self.scheduleControlsAutoHide()
+-        }
+-        controlsView.onProgressDragStart = { [weak self] in
+-            guard let self else { return }
+-            self.isDraggingProgress = true
+-            self.showOverlayControls()
+-            self.cancelControlsAutoHide()
+-            self.player?.pause()
+-        }
+-        controlsView.onProgressChanged = { [weak self] progress in
+-            guard let self, let player = self.player else { return }
+-            let targetTime = Double(progress) * player.duration
+-            self.controlsView?.updateTimeLabel(currentTime: targetTime, totalTime: player.duration)
+-            player.seek(to: targetTime, isPrecise: false, completion: nil)
+-        }
+-        controlsView.onProgressEnded = { [weak self] progress in
+-            guard let self, let player = self.player else { return }
+-            self.isDraggingProgress = false
+-            let targetTime = Double(progress) * player.duration
+-            player.seek(to: targetTime, isPrecise: true) { _ in
+-                player.resume()
+-            }
+-            self.scheduleControlsAutoHide()
+-        }
+-    }
+-
+-    private func showOverlayControls() {
+-        controlsView?.updatePlaybackState(player?.state)
+-        controlsView?.show(animated: true)
+-    }
+-
+-    private func hideOverlayControls(animated: Bool) {
+-        controlsView?.hide(animated: animated)
+-    }
+-
+-    private func cancelControlsAutoHide() {
+-        controlsAutoHideTimer?.invalidate()
+-        controlsAutoHideTimer = nil
+-    }
+-
+-    private func scheduleControlsAutoHide() {
+-        cancelControlsAutoHide()
 -        let timer = Timer(timeInterval: 3.0, repeats: false) { [weak self] _ in
-+        let timer = Timer(timeInterval: uiConfiguration.controlsAutoHide, repeats: false) { [weak self] _ in
-             self?.hideOverlayControls(animated: true)
-         }
-         controlsAutoHideTimer = timer
+-            self?.hideOverlayControls(animated: true)
+-        }
+-        controlsAutoHideTimer = timer
+-        RunLoop.main.add(timer, forMode: .common)
+-    }
+-
+-    private func updateProgress(currentTime: Double, totalTime: Double) {
+-        guard !isDraggingProgress else { return }
+-        controlsView?.updateProgress(currentTime: currentTime, totalTime: totalTime)
+-    }
+-
+-    private func installPlaybackGestures(on view: UIView) {
+-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
+-        singleTap.numberOfTapsRequired = 1
+-        singleTap.delegate = self
+-
+-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+-        doubleTap.numberOfTapsRequired = 2
+-        doubleTap.delegate = self
+-        singleTap.require(toFail: doubleTap)
+-
+-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+-        longPress.minimumPressDuration = 0.35
+-        longPress.delegate = self
+-
+-        view.addGestureRecognizer(singleTap)
+-        view.addGestureRecognizer(doubleTap)
+-        view.addGestureRecognizer(longPress)
+-    }
+-
+-    private func togglePlayPause() {
+-        guard let player else { return }
+-        if player.state == .playing {
+-            player.pause()
+-        } else {
+-            player.resume()
+-        }
+-        showOverlayControls()
+-        controlsView?.updatePlaybackState(player.state)
+-        scheduleControlsAutoHide()
+-    }
+-
+-    @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+-        guard let controlsView else { return }
+-        if controlsView.isVisible {
+-            hideOverlayControls(animated: true)
+-            cancelControlsAutoHide()
+-        } else {
+-            showOverlayControls()
+-            scheduleControlsAutoHide()
+-        }
+-    }
+-
+-    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+-        togglePlayPause()
+-    }
+-
+-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+-        guard let player else { return }
+-        switch gesture.state {
+-        case .began, .changed:
+-            cancelControlsAutoHide()
+-            if !isFastPlayingByLongPress {
+-                if player.state != .playing {
+-                    player.resume()
+-                }
+-                player.setPlaybackRate(2.0)
+-                isFastPlayingByLongPress = true
+-            }
+-            controlsView?.showSpeedTip()
+-        case .ended, .cancelled, .failed:
+-            player.setPlaybackRate(currentSpeed)
+-            isFastPlayingByLongPress = false
+-            controlsView?.hideSpeedTip()
+-            scheduleControlsAutoHide()
+-        default:
+-            break
+-        }
+-    }
+-}
+-
+-extension InlineFullscreenVideoController: DYVideoPlayerDelegate {
+-    func player(_ player: DYVideoPlayerSession, didChangeState state: DYPlayerState) {
+-        controlsView?.updatePlaybackState(state)
+-        if state == .playing {
+-            controlsView?.finishLoading()
+-        } else if state == .buffering || state == .preparing {
+-            controlsView?.startLoading()
+-        }
+-    }
+-
+-    func player(_ player: DYVideoPlayerSession, didUpdateProgress progress: Double, currentTime: Double, totalTime: Double) {
+-        updateProgress(currentTime: currentTime, totalTime: totalTime)
+-    }
+-
+-    func player(_ player: DYVideoPlayerSession, didUpdateBuffer progress: Double) {
+-        controlsView?.updateBuffer(to: CGFloat(progress))
+-    }
+-}
+-
+-extension InlineFullscreenVideoController: UIGestureRecognizerDelegate {
+-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+-        guard let touchedView = touch.view else { return true }
+-        return !(controlsView?.containsControl(touchedView) ?? false)
+-    }
+-}
+-
+-private extension UIInterfaceOrientationMask {
+-    var dyInlineIsLandscape: Bool {
+-        switch self {
+-        case .landscape, .landscapeLeft, .landscapeRight:
+-            return true
+-        default:
+-            return false
+-        }
+-    }
+-}
 diff --git a/DouyinVideoExample/Components/Player/PlayerControl/DYPlayerControlView.swift b/DouyinVideoExample/Components/Player/PlayerControl/DYPlayerControlView.swift
 index 18f0ce9..f60bdcf 100644
 --- a/DouyinVideoExample/Components/Player/PlayerControl/DYPlayerControlView.swift
@@ -4174,6 +5206,41 @@ index 6aae9eb..c95311b 100644
      var containerView: UIView? { get }
      var originalURL: URL? { get }
      var currentURL: URL? { get }
+diff --git a/DouyinVideoExample/Components/Player/Utils/PlayerOrientationGate.swift b/DouyinVideoExample/Components/Player/Utils/PlayerOrientationGate.swift
+new file mode 100644
+index 0000000..5398efb
+--- /dev/null
++++ b/DouyinVideoExample/Components/Player/Utils/PlayerOrientationGate.swift
+@@ -0,0 +1,29 @@
++import UIKit
++
++/// 全屏方向闸门
++///
++/// "当前 App 允许哪些屏幕方向"的唯一真相来源：
++/// - 默认锁竖屏：首页、详情页等所有常规页面不可旋转（用户看不到整个 App 跟着转）
++/// - 全屏播放页在 `viewWillAppear` 打开全向（不含倒置），退出时**先**复位再 dismiss
++///
++/// 由 `AppDelegate.application(_:supportedInterfaceOrientationsFor:)` 读取；
++/// 全屏页自身也会声明方向，iOS 16+ 以页面声明为准，两者取交集可覆盖全部系统版本。
++///
++/// 只在主线程访问（UIKit 的方向查询都在主线程发起）。
++final class PlayerOrientationGate {
++
++    private(set) var isFullscreenActive = false
++
++    /// 当前允许的方向：全屏中为全向（不含倒置），否则锁竖屏
++    var supportedOrientations: UIInterfaceOrientationMask {
++        isFullscreenActive ? .allButUpsideDown : .portrait
++    }
++
++    func enterFullscreen() {
++        isFullscreenActive = true
++    }
++
++    func exitFullscreen() {
++        isFullscreenActive = false
++    }
++}
 diff --git a/DouyinVideoExample/Controllers/DetailViewController.swift b/DouyinVideoExample/Controllers/DetailViewController.swift
 index cd80bf0..7061675 100644
 --- a/DouyinVideoExample/Controllers/DetailViewController.swift
@@ -4188,7 +5255,7 @@ index cd80bf0..7061675 100644
  
          hasTakenOverPlayer = true
 diff --git a/DouyinVideoExample/Controllers/HomeViewController.swift b/DouyinVideoExample/Controllers/HomeViewController.swift
-index c1df17f..ef4fbb9 100644
+index c1df17f..fb36fcb 100644
 --- a/DouyinVideoExample/Controllers/HomeViewController.swift
 +++ b/DouyinVideoExample/Controllers/HomeViewController.swift
 @@ -19,15 +19,20 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
@@ -4199,7 +5266,7 @@ index c1df17f..ef4fbb9 100644
 -    private let videoCache: VideoCacheManager
 +    private let videoCache: VideoCaching
 +
-+    /// 播放器模块配置（UI 组：控件自动隐藏 / 预览节流 / 手势阈值）
++    /// 播放器模块配置（UI 组：预览节流等，由组合根注入）
 +    private let configuration: PlayerKitConfiguration
      private var cancellables = Set<AnyCancellable>()
  
@@ -4216,7 +5283,17 @@ index c1df17f..ef4fbb9 100644
  
      /// 追加推荐视频后需要滚动到的首条索引；等待 collectionView 增量插入完成后再执行。
      private var pendingRecommendedIndexPath: IndexPath?
-@@ -78,24 +83,23 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -36,9 +41,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+     /// 避免通过 cellForItem(at:) 查找时因 Cell 未就绪/已回收导致封面图无法隐藏
+     private weak var currentPlayingCell: VideoCell?
+ 
+-    /// Home 内部假横屏全屏控制器，不触发 present 或系统方向旋转
+-    private let inlineFullscreenController = InlineFullscreenVideoController()
+-
+     /// 导航协调器，由 HomeCoordinator 注入
+     weak var coordinator: HomeCoordinator?
+ 
+@@ -78,24 +80,23 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
      }()
  
      // MARK: - Initialization
@@ -4252,7 +5329,7 @@ index c1df17f..ef4fbb9 100644
      }
  
      // MARK: - Lifecycle
-@@ -106,26 +110,30 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -106,10 +107,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
  
          #if DEBUG
          if Self.shouldClearVideoCacheOnLaunch {
@@ -4265,13 +5342,7 @@ index c1df17f..ef4fbb9 100644
  
          navigationController?.interactivePopGestureRecognizer?.delegate = self
          navigationController?.interactivePopGestureRecognizer?.isEnabled = true
- 
-         setupUI()
-         bindViewModel()
-+        // UI 配置从组合根贯穿到内联全屏控制器（控件自动隐藏时长）
-+        inlineFullscreenController.uiConfiguration = configuration.ui
-     }
- 
+@@ -121,11 +122,13 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
      override func viewWillAppear(_ animated: Bool) {
          super.viewWillAppear(animated)
          restorePlayerIfNeeded()
@@ -4286,7 +5357,7 @@ index c1df17f..ef4fbb9 100644
      }
  
      override func viewDidLayoutSubviews() {
-@@ -137,6 +145,9 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -137,6 +140,9 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
                  layout.invalidateLayout()
              }
          }
@@ -4296,7 +5367,7 @@ index c1df17f..ef4fbb9 100644
      }
  
      override func viewWillDisappear(_ animated: Bool) {
-@@ -221,8 +232,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -221,8 +227,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
                  }
                  if state == .playing {
                      self?.hasPlayedFirstVideo = true
@@ -4305,7 +5376,7 @@ index c1df17f..ef4fbb9 100644
                      self?.fadeOutCoverImage()
                  }
              }
-@@ -265,7 +274,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -265,7 +269,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
          AppLog.flicker.info("[FlickerTrace] Home playVideo begin index=\(index), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), cellBounds=\(String(describing: cell.bounds)), containerBounds=\(String(describing: cell.playerContainerView.bounds))")
  
          let preboundPlayer = viewModel.bindPreloadedPlayerIfNeeded(at: index, containerView: cell.playerContainerView)
@@ -4314,7 +5385,7 @@ index c1df17f..ef4fbb9 100644
  
          viewModel.playVideo(at: indexPath, containerView: cell.playerContainerView)
  
-@@ -315,7 +324,8 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -315,7 +319,8 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
              hasPlayedFirstVideo = false
              collectionView.reloadData()
              runPendingRecommendedPlaybackIfNeeded()
@@ -4324,15 +5395,14 @@ index c1df17f..ef4fbb9 100644
              return
          }
  
-@@ -325,26 +335,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -325,26 +330,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
          } completion: { [weak self] _ in
              guard let self = self else { return }
              self.runPendingRecommendedPlaybackIfNeeded()
 -            self.scheduleVisibleCenterPlayback(reason: "videosInserted", retryCount: 10, delay: 0.04)
-+            self.ensureVisibleCenterVideoPlaying(reason: "videosInserted")
-         }
-     }
- 
+-        }
+-    }
+-
 -    private func scheduleVisibleCenterPlayback(reason: String, retryCount: Int = 6, delay: TimeInterval = 0.04) {
 -        centerPlaybackWorkItem?.cancel()
 -        AppLog.ui.info("Home schedule center playback reason=\(reason), retryCount=\(retryCount), videos=\(self.viewModel.videos.count), windowReady=\(self.view.window != nil)")
@@ -4344,11 +5414,12 @@ index c1df17f..ef4fbb9 100644
 -            }
 -            guard retryCount > 0 else { return }
 -            self.scheduleVisibleCenterPlayback(reason: reason, retryCount: retryCount - 1, delay: delay)
--        }
++            self.ensureVisibleCenterVideoPlaying(reason: "videosInserted")
+         }
 -        centerPlaybackWorkItem = workItem
 -        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
--    }
--
+     }
+ 
 +    /// 由「布局完成 / 可见性变化」等确定事件驱动：把中心可见视频拉起播放。
 +    ///
 +    /// 不再使用定时轮询兜底；判定「该不该播」除了 `.playing` 还包含用户手动暂停：
@@ -4356,7 +5427,7 @@ index c1df17f..ef4fbb9 100644
      @discardableResult
      private func ensureVisibleCenterVideoPlaying(reason: String) -> Bool {
          guard isViewLoaded, view.window != nil, !viewModel.videos.isEmpty else {
-@@ -364,11 +362,29 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -364,11 +357,29 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
              return false
          }
  
@@ -4390,7 +5461,7 @@ index c1df17f..ef4fbb9 100644
          }
  
          guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else {
-@@ -376,8 +392,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -376,35 +387,57 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
              return false
          }
  
@@ -4406,7 +5477,71 @@ index c1df17f..ef4fbb9 100644
      }
  
      private func presentFullscreen(for indexPath: IndexPath) {
-@@ -482,6 +504,8 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
+         guard viewModel.videos.indices.contains(indexPath.item) else { return }
+         guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else { return }
+         let video = viewModel.videos[indexPath.item]
+-        let aspectRatio = video.aspectRatio ?? 1.0
+-        let fullscreenOrientationMask: UIInterfaceOrientationMask = aspectRatio > 1.0 ? .landscapeRight : .portrait
++        let player = viewModel.currentPlayer
++        // 仅用于转场动画方向；全屏期间的方向跟随设备，由 PlayerOrientationGate 控制
++        let presentationMask: UIInterfaceOrientationMask
++        switch view.window?.windowScene?.interfaceOrientation {
++        case .landscapeLeft:
++            presentationMask = .landscapeLeft
++        case .landscapeRight:
++            presentationMask = .landscapeRight
++        default:
++            presentationMask = .portrait
++        }
+ 
+         cell.controlView.updateFullscreenState(isFullScreen: true)
+-        inlineFullscreenController.onDismiss = { [weak self] in
++        coordinator?.presentFullscreen(
++            videoURL: video.videoURL,
++            currentTime: player.currentTime,
++            aspectRatio: video.aspectRatio,
++            orientationMask: presentationMask,
++            player: player,
++            originView: cell.playerContainerView
++        ) { [weak self] in
+             guard let self else { return }
+             if let restoredCell = self.collectionView.cellForItem(at: indexPath) as? VideoCell {
+                 restoredCell.controlView.delegate = self
+                 restoredCell.controlView.updateFullscreenState(isFullScreen: false)
+-                restoredCell.controlView.updateCenterBtnState(.playing)
+             }
++            self.restoreAfterFullscreen(at: indexPath)
+         }
+-        inlineFullscreenController.enter(
+-            from: cell.playerContainerView,
+-            player: viewModel.currentPlayer,
+-            orientationMask: fullscreenOrientationMask
+-        )
+     }
+ 
++    /// 把画面从全屏容器迁回原 cell。
++    /// 找不到 cell 就按 index 滚动后再找；仍然找不到则暂停，避免出现"只剩声音"。
+     private func restoreAfterFullscreen(at indexPath: IndexPath) {
+-        guard viewModel.videos.indices.contains(indexPath.item) else { return }
++        guard viewModel.videos.indices.contains(indexPath.item) else {
++            viewModel.pauseCurrent()
++            return
++        }
+         if let cell = collectionView.cellForItem(at: indexPath) as? VideoCell {
+             cell.controlView.delegate = self
+             viewModel.restoreAfterFullscreen(at: indexPath, containerView: cell.playerContainerView)
+@@ -416,6 +449,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+                 cell.controlView.delegate = self
+                 viewModel.restoreAfterFullscreen(at: indexPath, containerView: cell.playerContainerView)
+                 cell.controlView.updateCenterBtnState(.playing)
++            } else {
++                // 兜底：没有任何可承载画面的容器，暂停播放（不能只留声音）
++                viewModel.pauseCurrent()
++                AppLog.ui.error("Fullscreen restore failed: no cell for index \(indexPath.item), playback paused")
+             }
+         }
+     }
+@@ -482,6 +519,8 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
          let cell = collectionView.dequeueReusableCell(withReuseIdentifier: VideoCell.identifier, for: indexPath) as! VideoCell
          let video = viewModel.videos[indexPath.item]
          cell.configure(with: video)
@@ -4415,7 +5550,7 @@ index c1df17f..ef4fbb9 100644
          AppLog.flicker.info("[FlickerTrace] Home cellForItem index=\(indexPath.item), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16))")
          return cell
      }
-@@ -490,48 +514,46 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
+@@ -490,48 +529,46 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
          guard let videoCell = cell as? VideoCell else { return }
          let index = indexPath.item
          AppLog.flicker.info("[FlickerTrace] Home willDisplay index=\(index), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16)), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), contentOffset=\(String(describing: collectionView.contentOffset))")
@@ -4474,7 +5609,7 @@ index c1df17f..ef4fbb9 100644
      }
  
      private func centeredVisibleIndexPath() -> IndexPath? {
-@@ -573,7 +595,14 @@ extension HomeViewController: DYPlayerControlViewDelegate {
+@@ -573,7 +610,14 @@ extension HomeViewController: DYPlayerControlViewDelegate {
      }
  
      func controlViewDidTapPlayPause(_ controlView: DYPlayerControlView) {
@@ -4490,10 +5625,10 @@ index c1df17f..ef4fbb9 100644
  
      func controlViewDidTapFullscreen(_ controlView: DYPlayerControlView) {
 diff --git a/DouyinVideoExample/Coordinators/AppCoordinator.swift b/DouyinVideoExample/Coordinators/AppCoordinator.swift
-index d326686..5426ccf 100644
+index d326686..7016843 100644
 --- a/DouyinVideoExample/Coordinators/AppCoordinator.swift
 +++ b/DouyinVideoExample/Coordinators/AppCoordinator.swift
-@@ -2,19 +2,56 @@ import UIKit
+@@ -2,19 +2,63 @@ import UIKit
  
  /// 应用级协调器
  /// 职责：管理导航控制器，启动 HomeCoordinator
@@ -4507,11 +5642,17 @@ index d326686..5426ccf 100644
  
      private let navigationController: UINavigationController
 +    private let configuration: PlayerKitConfiguration
++    private let orientationGate: PlayerOrientationGate
  
 -    init(navigationController: UINavigationController) {
-+    init(navigationController: UINavigationController, configuration: PlayerKitConfiguration = .default) {
++    init(
++        navigationController: UINavigationController,
++        configuration: PlayerKitConfiguration = .default,
++        orientationGate: PlayerOrientationGate
++    ) {
          self.navigationController = navigationController
 +        self.configuration = configuration
++        self.orientationGate = orientationGate
      }
  
      func start() {
@@ -4547,21 +5688,24 @@ index d326686..5426ccf 100644
 +            viewModel: viewModel,
 +            playback: playback,
 +            videoCache: videoCache,
-+            configuration: configuration
++            configuration: configuration,
++            orientationGate: orientationGate
 +        )
          childCoordinators.append(homeCoordinator)
          homeCoordinator.parentCoordinator = self
          homeCoordinator.start()
 diff --git a/DouyinVideoExample/Coordinators/HomeCoordinator.swift b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
-index 81e7d8b..ac99ace 100644
+index 81e7d8b..6435c19 100644
 --- a/DouyinVideoExample/Coordinators/HomeCoordinator.swift
 +++ b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
-@@ -14,22 +14,32 @@ class HomeCoordinator: Coordinator {
+@@ -14,22 +14,36 @@ class HomeCoordinator: Coordinator {
      private let navigationController: UINavigationController
      private let viewModel: HomeViewModel
      private let playback: DYPlaybackCoordinating
 +    private let videoCache: VideoCaching
 +    private let configuration: PlayerKitConfiguration
++    /// 方向闸门：全屏页打开横屏、其余页面锁竖屏
++    private let orientationGate: PlayerOrientationGate
  
      private var fullscreenTransitioningDelegate: FullscreenVideoTransitioningDelegate?
  
@@ -4573,7 +5717,8 @@ index 81e7d8b..ac99ace 100644
 +        viewModel: HomeViewModel,
 +        playback: DYPlaybackCoordinating,
 +        videoCache: VideoCaching,
-+        configuration: PlayerKitConfiguration = .default
++        configuration: PlayerKitConfiguration = .default,
++        orientationGate: PlayerOrientationGate
      ) {
 -        let playback = playback ?? DYPlayerManager.shared
          self.navigationController = navigationController
@@ -4582,6 +5727,7 @@ index 81e7d8b..ac99ace 100644
          self.playback = playback
 +        self.videoCache = videoCache
 +        self.configuration = configuration
++        self.orientationGate = orientationGate
      }
  
      func start() {
@@ -4594,21 +5740,44 @@ index 81e7d8b..ac99ace 100644
          homeVC.coordinator = self
          navigationController.viewControllers = [homeVC]
      }
-@@ -85,7 +95,8 @@ class HomeCoordinator: Coordinator {
+@@ -62,14 +76,17 @@ class HomeCoordinator: Coordinator {
+     }
+ 
+     /// 呈现全屏播放
++    ///
++    /// 全屏方向语义：进入后跟随设备（竖着拿 = 竖屏全屏，横过来 = 横向全屏），
++    /// 由 `PlayerOrientationGate` 保证只有全屏期间允许横屏，列表页始终锁竖屏。
+     /// - Parameters:
+     ///   - videoURL: 视频地址
+     ///   - currentTime: 当前播放时间
+     ///   - aspectRatio: 视频宽高比
+-    ///   - orientationMask: 全屏方向
++    ///   - orientationMask: **进入瞬间**的界面方向，仅用于转场动画的旋转方向（不参与方向声明）
+     ///   - player: 播放器会话
+     ///   - originView: 转场动画原始视图
+-    ///   - onDismiss: 退出全屏回调
++    ///   - onDismiss: 退出全屏回调（全屏动画结束后触发）
+     func presentFullscreen(
+         videoURL: URL,
+         currentTime: TimeInterval,
+@@ -83,9 +100,10 @@ class HomeCoordinator: Coordinator {
+             videoURL: videoURL,
+             currentTime: currentTime,
              aspectRatio: aspectRatio,
-             fullscreenOrientationMask: orientationMask,
+-            fullscreenOrientationMask: orientationMask,
              player: player,
 -            playback: playback
 +            playback: playback,
-+            uiConfiguration: configuration.ui
++            uiConfiguration: configuration.ui,
++            orientationGate: orientationGate
          )
          fullscreenVC.onDismiss = { [weak self] in
              self?.fullscreenTransitioningDelegate = nil
 diff --git a/DouyinVideoExample/SceneDelegate.swift b/DouyinVideoExample/SceneDelegate.swift
-index db42e09..cbb2a12 100644
+index db42e09..96b2d0c 100644
 --- a/DouyinVideoExample/SceneDelegate.swift
 +++ b/DouyinVideoExample/SceneDelegate.swift
-@@ -13,7 +13,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+@@ -13,7 +13,18 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
          let nav = DYOrientationNavigationController()
          nav.isNavigationBarHidden = true
  
@@ -4617,7 +5786,14 @@ index db42e09..cbb2a12 100644
 +        // 重试次数与退避 / 准备超时。后续可在这里换成远端下发或 AB 实验的配置。
 +        let playerKitConfiguration = PlayerKitConfiguration.default
 +
-+        let coordinator = AppCoordinator(navigationController: nav, configuration: playerKitConfiguration)
++        // 方向闸门由 AppDelegate 持有（App 级方向声明的读取方），此处注入给组合根
++        let orientationGate = (UIApplication.shared.delegate as? AppDelegate)?.orientationGate ?? PlayerOrientationGate()
++
++        let coordinator = AppCoordinator(
++            navigationController: nav,
++            configuration: playerKitConfiguration,
++            orientationGate: orientationGate
++        )
          appCoordinator = coordinator
          coordinator.start()
  
@@ -69583,7 +70759,7 @@ index 3e6e223..0000000
 -SKIP_INSTALL = YES
 -USE_RECURSIVE_SCRIPT_INPUTS_IN_SCRIPT_PHASES = YES
 diff --git a/README.md b/README.md
-index 6adfc51..afff856 100644
+index 6adfc51..ac04dcb 100644
 --- a/README.md
 +++ b/README.md
 @@ -2,7 +2,7 @@
@@ -69604,7 +70780,23 @@ index 6adfc51..afff856 100644
  - 支持计算缓存大小、清理全部缓存、清理指定 URL 缓存、查询缓存状态和判断资源是否完整缓存。
  - 默认限制视频缓存上限为 500 MB，并设置下载超时和可接受的媒体 Content-Type。
  - `VideoPreloadManager` 根据当前播放索引计算前后预加载窗口，默认预加载前后各 1 条视频。
-@@ -73,17 +73,15 @@
+@@ -55,10 +55,11 @@
+ 
+ ### 全屏播放
+ 
+-- 首页内置 `InlineFullscreenVideoController`，通过在当前 Window 上创建浮层并旋转播放器容器实现“假横屏”全屏，不依赖系统方向切换。
+-- 全屏进入和退出时播放器在原始 Cell 与全屏容器之间迁移，配合动画保持视觉连续性。
+-- 全屏控制层支持关闭、播放/暂停、进度拖拽、倍速选择、长按加速和自动隐藏控制栏。
+-- 项目中也保留了 `FullscreenVideoViewController` 与自定义转场相关实现，便于扩展为真正的 present 全屏方案。
++- 全屏由 `FullscreenVideoViewController` present 承载，**方向跟随设备**：竖着拿就是竖屏全屏，横过来自动切横向全屏。
++- 方向闸门 `PlayerOrientationGate` 由 `AppDelegate` 持有：只有全屏页活跃时允许横屏，首页与其它页面始终锁竖屏，整套 App 不会跟着旋转。
++- 进入用自定义转场从 Cell 放大，退出**先回正到竖屏再 dismiss**（iOS 16+ 用 `requestGeometryUpdate` 的回调同步，低版本用 `UIDevice` 方向 + `viewWillTransition`，不以固定延时为主路径），退出后画面迁回原 Cell。
++- 全屏控制层支持关闭、播放/暂停、进度拖拽、倍速选择、长按加速、自动隐藏，以及亮度/音量/横滑 Seek 手势（排除控制层控件）。
++- 状态栏由系统托管（`prefersStatusBarHidden`），来电/切后台/锁屏自动暂停，VC 销毁时复位方向闸门并清理观察者。
+ 
+ ### 网络与错误恢复
+ 
+@@ -73,17 +74,15 @@
  - UIKit
  - AVFoundation
  - Combine
@@ -69628,7 +70820,7 @@ index 6adfc51..afff856 100644
  
  ## 安装与运行
  
-@@ -91,22 +89,18 @@
+@@ -91,22 +90,18 @@
  
     ```bash
     git clone <repository-url>
@@ -69656,7 +70848,7 @@ index 6adfc51..afff856 100644
  
  > 注意：项目依赖远程视频地址，首次播放和预加载需要网络可用。
  
-@@ -160,7 +154,7 @@ DouyinVideoExample/
+@@ -160,7 +155,7 @@ DouyinVideoExample/
  
  ### `VideoCacheManager`
  
@@ -69665,7 +70857,7 @@ index 6adfc51..afff856 100644
  
  ### `VideoPreloadManager`
  
-@@ -188,7 +182,7 @@ HomeViewController
+@@ -188,7 +183,7 @@ HomeViewController
  HomeViewModel.updatePreloadStrategy(...)
      -> VideoPreloadManager.updateStrategy(...)
          -> VideoCacheManager.preload(url:length:)
@@ -69674,7 +70866,7 @@ index 6adfc51..afff856 100644
  ```
  
  ## 示例数据
-@@ -213,10 +207,9 @@ HomeViewModel.updatePreloadStrategy(...)
+@@ -213,10 +208,9 @@ HomeViewModel.updatePreloadStrategy(...)
  
  ## 依赖说明
  

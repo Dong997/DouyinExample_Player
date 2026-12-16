@@ -55,10 +55,11 @@
 
 ### 全屏播放
 
-- 首页内置 `InlineFullscreenVideoController`，通过在当前 Window 上创建浮层并旋转播放器容器实现“假横屏”全屏，不依赖系统方向切换。
-- 全屏进入和退出时播放器在原始 Cell 与全屏容器之间迁移，配合动画保持视觉连续性。
-- 全屏控制层支持关闭、播放/暂停、进度拖拽、倍速选择、长按加速和自动隐藏控制栏。
-- 项目中也保留了 `FullscreenVideoViewController` 与自定义转场相关实现，便于扩展为真正的 present 全屏方案。
+- 全屏由 `FullscreenVideoViewController` present 承载，**方向跟随设备**：竖着拿就是竖屏全屏，横过来自动切横向全屏。
+- 方向闸门 `PlayerOrientationGate` 由 `AppDelegate` 持有：只有全屏页活跃时允许横屏，首页与其它页面始终锁竖屏，整套 App 不会跟着旋转。
+- 进入用自定义转场从 Cell 放大，退出**先回正到竖屏再 dismiss**（iOS 16+ 用 `requestGeometryUpdate` 的回调同步，低版本用 `UIDevice` 方向 + `viewWillTransition`，不以固定延时为主路径），退出后画面迁回原 Cell。
+- 全屏控制层支持关闭、播放/暂停、进度拖拽、倍速选择、长按加速、自动隐藏，以及亮度/音量/横滑 Seek 手势（排除控制层控件）。
+- 状态栏由系统托管（`prefersStatusBarHidden`），来电/切后台/锁屏自动暂停，VC 销毁时复位方向闸门并清理观察者。
 
 ### 网络与错误恢复
 

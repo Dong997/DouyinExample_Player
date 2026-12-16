@@ -12,10 +12,16 @@ class AppCoordinator: Coordinator {
 
     private let navigationController: UINavigationController
     private let configuration: PlayerKitConfiguration
+    private let orientationGate: PlayerOrientationGate
 
-    init(navigationController: UINavigationController, configuration: PlayerKitConfiguration = .default) {
+    init(
+        navigationController: UINavigationController,
+        configuration: PlayerKitConfiguration = .default,
+        orientationGate: PlayerOrientationGate
+    ) {
         self.navigationController = navigationController
         self.configuration = configuration
+        self.orientationGate = orientationGate
     }
 
     func start() {
@@ -50,7 +56,8 @@ class AppCoordinator: Coordinator {
             viewModel: viewModel,
             playback: playback,
             videoCache: videoCache,
-            configuration: configuration
+            configuration: configuration,
+            orientationGate: orientationGate
         )
         childCoordinators.append(homeCoordinator)
         homeCoordinator.parentCoordinator = self

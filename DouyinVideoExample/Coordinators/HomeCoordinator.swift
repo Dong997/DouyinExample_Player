@@ -16,6 +16,8 @@ class HomeCoordinator: Coordinator {
     private let playback: DYPlaybackCoordinating
     private let videoCache: VideoCaching
     private let configuration: PlayerKitConfiguration
+    /// 方向闸门：全屏页打开横屏、其余页面锁竖屏
+    private let orientationGate: PlayerOrientationGate
 
     private var fullscreenTransitioningDelegate: FullscreenVideoTransitioningDelegate?
 
@@ -25,13 +27,15 @@ class HomeCoordinator: Coordinator {
         viewModel: HomeViewModel,
         playback: DYPlaybackCoordinating,
         videoCache: VideoCaching,
-        configuration: PlayerKitConfiguration = .default
+        configuration: PlayerKitConfiguration = .default,
+        orientationGate: PlayerOrientationGate
     ) {
         self.navigationController = navigationController
         self.viewModel = viewModel
         self.playback = playback
         self.videoCache = videoCache
         self.configuration = configuration
+        self.orientationGate = orientationGate
     }
 
     func start() {
@@ -72,14 +76,17 @@ class HomeCoordinator: Coordinator {
     }
 
     /// 呈现全屏播放
+    ///
+    /// 全屏方向语义：进入后跟随设备（竖着拿 = 竖屏全屏，横过来 = 横向全屏），
+    /// 由 `PlayerOrientationGate` 保证只有全屏期间允许横屏，列表页始终锁竖屏。
     /// - Parameters:
     ///   - videoURL: 视频地址
     ///   - currentTime: 当前播放时间
     ///   - aspectRatio: 视频宽高比
-    ///   - orientationMask: 全屏方向
+    ///   - orientationMask: **进入瞬间**的界面方向，仅用于转场动画的旋转方向（不参与方向声明）
     ///   - player: 播放器会话
     ///   - originView: 转场动画原始视图
-    ///   - onDismiss: 退出全屏回调
+    ///   - onDismiss: 退出全屏回调（全屏动画结束后触发）
     func presentFullscreen(
         videoURL: URL,
         currentTime: TimeInterval,
@@ -93,10 +100,10 @@ class HomeCoordinator: Coordinator {
             videoURL: videoURL,
             currentTime: currentTime,
             aspectRatio: aspectRatio,
-            fullscreenOrientationMask: orientationMask,
             player: player,
             playback: playback,
-            uiConfiguration: configuration.ui
+            uiConfiguration: configuration.ui,
+            orientationGate: orientationGate
         )
         fullscreenVC.onDismiss = { [weak self] in
             self?.fullscreenTransitioningDelegate = nil

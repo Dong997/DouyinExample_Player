@@ -17,7 +17,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // 重试次数与退避 / 准备超时。后续可在这里换成远端下发或 AB 实验的配置。
         let playerKitConfiguration = PlayerKitConfiguration.default
 
-        let coordinator = AppCoordinator(navigationController: nav, configuration: playerKitConfiguration)
+        // 方向闸门由 AppDelegate 持有（App 级方向声明的读取方），此处注入给组合根
+        let orientationGate = (UIApplication.shared.delegate as? AppDelegate)?.orientationGate ?? PlayerOrientationGate()
+
+        let coordinator = AppCoordinator(
+            navigationController: nav,
+            configuration: playerKitConfiguration,
+            orientationGate: orientationGate
+        )
         appCoordinator = coordinator
         coordinator.start()
 
