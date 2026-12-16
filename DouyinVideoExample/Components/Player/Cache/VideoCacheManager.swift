@@ -61,6 +61,7 @@ public extension Notification.Name {
 /// 预加载、黑名单、缓存查询等能力仍留在 `VideoCacheManager` 上，
 /// 由同层的 `VideoPreloadManager` / `PlaybackRetryHandler` 按需使用。
 @MainActor
+@MainActor
 public protocol VideoCaching: AnyObject {
     /// 启动本地代理；返回是否已就绪（失败时播放链路自动降级为直连）
     @discardableResult

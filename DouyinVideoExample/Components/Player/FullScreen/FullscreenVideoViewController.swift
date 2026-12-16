@@ -198,14 +198,14 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         orientationGate.enterFullscreen()
-        setNeedsUpdateOfSupportedInterfaceOrientations()
+        refreshInterfaceOrientations()
         updateCloseButtonLayout()
     }
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
-        setNeedsUpdateOfSupportedInterfaceOrientations()
+        refreshInterfaceOrientations()
         updateCloseButtonLayout()
         showControls(animated: false)
         scheduleControlsAutoHide()
@@ -216,7 +216,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         super.viewWillDisappear(animated)
         if isBeingDismissed || isMovingFromParent {
             orientationGate.exitFullscreen()
-            setNeedsUpdateOfSupportedInterfaceOrientations()
+            refreshInterfaceOrientations()
         }
     }
 
@@ -267,8 +267,12 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     }
 
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
-        // 跟随设备：present 时保持当前方向，不强制转屏
-        return view.window?.windowScene?.interfaceOrientation ?? .portrait
+        // 跟随设备：present 时保持当前方向，不强制转屏（.unknown 时退回竖屏，避免非法值）
+        guard let orientation = view.window?.windowScene?.interfaceOrientation,
+              orientation != .unknown else {
+            return .portrait
+        }
+        return orientation
     }
 
     // MARK: - Private Methods
@@ -305,12 +309,23 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             speedTipView.hideSpeedView()
         }
         orientationGate.exitFullscreen()
-        setNeedsUpdateOfSupportedInterfaceOrientations()
+        refreshInterfaceOrientations()
 
         if isPortraitLayout {
             performDismiss()
         } else {
             requestPortraitBeforeDismiss()
+        }
+    }
+
+    /// 通知系统重新读取方向声明。
+    /// `setNeedsUpdateOfSupportedInterfaceOrientations()` 是 iOS 16+ API，
+    /// 低版本退化为 `attemptRotationToDeviceOrientation()`（本项目最低支持 15.6）。
+    private func refreshInterfaceOrientations() {
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+        } else {
+            UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 
@@ -773,7 +788,7 @@ extension FullscreenVideoViewController {
     }
 }
 
-extension FullscreenVideoViewController: DYVideoPlayerDelegate {
+extension FullscreenVideoViewController: @preconcurrency DYVideoPlayerDelegate {
     /// 播放器状态变更回调
     /// - Parameters:
     ///   - player: 播放器实例

@@ -1,6 +1,10 @@
 import UIKit
 
 /// 播放器控制视图代理，负责向外暴露进度拖拽、播放控制等交互事件
+///
+/// 标注 `@MainActor`：实现方是 ViewController（天然 main actor），
+/// 调用方是 UIView，避免跨 actor 一致性告警。
+@MainActor
 public protocol DYPlayerControlViewDelegate: AnyObject {
     /// 进度条拖拽开始
     func controlViewDidBeginDragging(_ controlView: DYPlayerControlView)

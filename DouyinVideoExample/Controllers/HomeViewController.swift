@@ -403,13 +403,13 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         let video = viewModel.videos[indexPath.item]
         let player = viewModel.currentPlayer
         // 仅用于转场动画方向；全屏期间的方向跟随设备，由 PlayerOrientationGate 控制
+        let currentOrientation = view.window?.windowScene?.interfaceOrientation
         let presentationMask: UIInterfaceOrientationMask
-        switch view.window?.windowScene?.interfaceOrientation {
-        case .landscapeLeft:
+        if currentOrientation == .landscapeLeft {
             presentationMask = .landscapeLeft
-        case .landscapeRight:
+        } else if currentOrientation == .landscapeRight {
             presentationMask = .landscapeRight
-        default:
+        } else {
             presentationMask = .portrait
         }
 

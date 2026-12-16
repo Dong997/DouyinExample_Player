@@ -202,19 +202,18 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     }
 
     deinit {
+        // deinit 是 nonisolated 上下文，不能调用 main actor 隔离的 unsubscribe(from:)。
+        // 订阅句柄随 playerSubscriptions 一起释放，DYVideoPlayerSubscription.deinit 会自动注销，
+        // 这里只负责把播放器停掉并归还对象池。
         pendingPlayerPreloadTask?.cancel()
         recentlyPlayedCache.forEach {
-            unsubscribe(from: $0.player)
             $0.player.stop()
             $0.player.reset()
         }
-        recentlyPlayedCache.removeAll()
         playerMap.values.forEach {
-            unsubscribe(from: $0)
             $0.stop()
             $0.reset()
         }
-        playerMap.removeAll()
     }
 
     // MARK: - Play Control
@@ -358,7 +357,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     /// 保存当前播放进度（用于页面切换时记录恢复点）
     /// 使用视频唯一 ID 而非列表索引，列表插入/删除/排序后仍能正确恢复
     func saveResumeTime(for indexPath: IndexPath?) {
-        guard let indexPath = indexPath, let videoID = currentVideoID else { return }
+        guard indexPath != nil, let videoID = currentVideoID else { return }
         let time = currentPlayer.currentTime
         resumeTimeStore.update(videoID: videoID, time: time)
     }
@@ -493,17 +492,16 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     /// 被淘汰的播放器执行 stop+reset，归还给 DYPlayerPool 作为空闲实例复用
     /// 安全检查：跳过仍在 playerMap 中或为 currentPlayer 的条目（防止悬垂引用导致误杀）
     private func trimRecentlyPlayedCache() {
-        var i = 0
-        while i < recentlyPlayedCache.count && recentlyPlayedCache.count > maxRecentlyPlayedCount {
-            let entry = recentlyPlayedCache[i]
+        while recentlyPlayedCache.count > maxRecentlyPlayedCount {
+            let entry = recentlyPlayedCache[0]
             if isPlayerInUse(entry.player) {
                 // 播放器已被复用，从缓存中移除条目但不 stop（避免杀死在用播放器）
-                recentlyPlayedCache.remove(at: i)
+                recentlyPlayedCache.remove(at: 0)
             } else {
                 AppLog.player.info("Coordinator evict recentCache index=\(entry.index), player=\(self.playerIdentity(entry.player))")
                 entry.player.stop()
                 entry.player.reset()
-                recentlyPlayedCache.remove(at: i)
+                recentlyPlayedCache.remove(at: 0)
             }
         }
     }
@@ -660,8 +658,11 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
 }
 
 // MARK: - DYVideoPlayerDelegate
-
-extension PlayerCoordinator: DYVideoPlayerDelegate {
+//
+// `DYVideoPlayer` 不是 main actor 隔离类型，而本协调器是；
+// 用 `@preconcurrency` 声明"沿用历史同步回调语义"，避免 Swift 6 模式下
+// 把协议一致性判定为跨 actor 数据竞争（Swift 5 下也不会出警告）。
+extension PlayerCoordinator: @preconcurrency DYVideoPlayerDelegate {
 
     func player(_ player: DYVideoPlayerSession, didChangeState state: DYPlayerState) {
         AppLog.player.info("Coordinator didChangeState state=\(String(describing: state)), isCurrent=\(player === self.currentPlayer), currentIndex=\(String(describing: self.currentPlayingIndexPath)), playerURL=\(String(describing: player.currentURL?.absoluteString))")

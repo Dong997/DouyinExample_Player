@@ -3,6 +3,10 @@ import UIKit
 /// 屏幕方向配置协议
 /// 遵循此协议的 ViewController 可声明自身支持的屏幕方向
 /// 默认返回 .portrait（竖屏），全屏等特殊场景覆盖即可
+///
+/// 标注 `@MainActor`：实现方都是 UIViewController（天然 main actor），
+/// 避免 MainActor 类型遵循非隔离协议时产生跨 actor 警告。
+@MainActor
 protocol DYOrientationConfigurable: AnyObject {
     /// 当前 VC 支持的屏幕方向，默认 .portrait
     var dySupportedOrientations: UIInterfaceOrientationMask { get }
