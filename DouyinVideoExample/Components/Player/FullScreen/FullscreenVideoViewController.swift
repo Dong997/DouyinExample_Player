@@ -335,7 +335,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
     private func beginExit() {
         guard !isExiting, !hasDismissed else { return }
+        // 时序：先把本页声明改回竖屏（isExiting 让 supportedInterfaceOrientations 变 .portrait），
+        // 紧接着收闸门；两步紧挨着做，避免出现「页面已锁竖屏、App 级还允许横屏」的空交集窗口。
         isExiting = true
+        orientationGate.exitFullscreen()
         cancelControlsAutoHide()
         hideSpeedSelector()
         if isFastPlayingByLongPress {
@@ -343,7 +346,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             player.setPlaybackRate(currentSpeed)
             speedTipView.hideSpeedView()
         }
-        orientationGate.exitFullscreen()
         refreshInterfaceOrientations()
 
         if isPortraitLayout {

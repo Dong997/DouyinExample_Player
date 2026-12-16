@@ -111,6 +111,9 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
 
         /// 全屏目标视图填满容器，先设置为透明，待动画结束显示
         toView.frame = containerView.bounds
+        // 强制横屏时进全屏会伴随一次转屏，转场容器尺寸会在动画中途变化；
+        // 用 autoresizing 让目标视图跟着容器走，避免残留一块旧尺寸的黑边。
+        toView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         toView.alpha = 0
         toView.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
 

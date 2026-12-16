@@ -418,7 +418,7 @@ index 92cd829..ae57972 100644
          removePlayerObservers()
          if isRenderingFirstFrame {
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
-index ad310e1..d7167f2 100644
+index ad310e1..3a28f57 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
 @@ -6,14 +6,26 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
@@ -504,7 +504,17 @@ index ad310e1..d7167f2 100644
          let originSnapshot = originView?.snapshotView(afterScreenUpdates: false)
          if let originView, let originSnapshot {
              originSnapshot.frame = originView.convert(originView.bounds, to: containerView)
-@@ -124,6 +146,8 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+@@ -89,6 +111,9 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
+ 
+         /// 全屏目标视图填满容器，先设置为透明，待动画结束显示
+         toView.frame = containerView.bounds
++        // 强制横屏时进全屏会伴随一次转屏，转场容器尺寸会在动画中途变化；
++        // 用 autoresizing 让目标视图跟着容器走，避免残留一块旧尺寸的黑边。
++        toView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+         toView.alpha = 0
+         toView.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
+ 
+@@ -124,6 +149,8 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
      private weak var originView: UIView?
      /// 全屏方向掩码，用于确定横竖屏退出策略
      private let fullscreenOrientationMask: UIInterfaceOrientationMask
@@ -513,7 +523,7 @@ index ad310e1..d7167f2 100644
      /// 转场动画时长
      private let animationDuration: TimeInterval = 0.24
      
-@@ -131,9 +155,15 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+@@ -131,9 +158,15 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
      /// - Parameters:
      ///   - originView: 原始小窗视频视图
      ///   - fullscreenOrientationMask: 当前全屏方向配置
@@ -530,7 +540,7 @@ index ad310e1..d7167f2 100644
          super.init()
      }
      
-@@ -166,7 +196,7 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+@@ -166,7 +199,7 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
          containerView.insertSubview(dimmingView, belowSubview: fromView)
  
          // 回到原位置的路径：快照形变到原 cell 当前 frame
@@ -540,7 +550,7 @@ index ad310e1..d7167f2 100644
              let targetFrame = originView.convert(originView.bounds, to: containerView)
              snapshot.frame = containerView.bounds
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index cbaa9d5..6ab71d6 100644
+index cbaa9d5..4f1f323 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 @@ -194,18 +194,26 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
@@ -643,7 +653,26 @@ index cbaa9d5..6ab71d6 100644
      // MARK: - Private Methods
  
      /// 当前界面方向对应的 mask，用于竖屏全屏 / 横向全屏共用同一套安全区计算
-@@ -333,6 +368,38 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -300,7 +335,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
+     private func beginExit() {
+         guard !isExiting, !hasDismissed else { return }
++        // 时序：先把本页声明改回竖屏（isExiting 让 supportedInterfaceOrientations 变 .portrait），
++        // 紧接着收闸门；两步紧挨着做，避免出现「页面已锁竖屏、App 级还允许横屏」的空交集窗口。
+         isExiting = true
++        orientationGate.exitFullscreen()
+         cancelControlsAutoHide()
+         hideSpeedSelector()
+         if isFastPlayingByLongPress {
+@@ -308,7 +346,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+             player.setPlaybackRate(currentSpeed)
+             speedTipView.hideSpeedView()
+         }
+-        orientationGate.exitFullscreen()
+         refreshInterfaceOrientations()
+ 
+         if isPortraitLayout {
+@@ -333,6 +370,38 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          return view.bounds.height >= view.bounds.width
      }
  
@@ -682,7 +711,7 @@ index cbaa9d5..6ab71d6 100644
      private func requestPortraitBeforeDismiss() {
          pendingDismissAfterRotation = true
          if #available(iOS 16.0, *) {
-@@ -406,7 +473,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -406,7 +475,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
      private func pauseForSystemEvent(reason: String) {
          guard player.state == .playing else { return }
          player.pause()
@@ -691,7 +720,7 @@ index cbaa9d5..6ab71d6 100644
          showControls(animated: false)
          cancelControlsAutoHide()
      }
-@@ -482,10 +549,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -482,10 +551,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
  
      private func updateCloseButtonLayout() {
          guard closeButton.superview != nil else { return }
@@ -1382,10 +1411,10 @@ index dbaec6f..e5f28ca 100644
  
      func controlViewDidTapFullscreen(_ controlView: DYPlayerControlView) {
 diff --git a/DouyinVideoExample/Coordinators/HomeCoordinator.swift b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
-index 6435c19..f7827b5 100644
+index 6435c19..4ce2cc1 100644
 --- a/DouyinVideoExample/Coordinators/HomeCoordinator.swift
 +++ b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
-@@ -110,9 +110,15 @@ class HomeCoordinator: Coordinator {
+@@ -110,14 +110,30 @@ class HomeCoordinator: Coordinator {
              onDismiss()
          }
  
@@ -1402,6 +1431,21 @@ index 6435c19..f7827b5 100644
          )
          fullscreenTransitioningDelegate = transitionDelegate
          fullscreenVC.transitioningDelegate = transitionDelegate
+         fullscreenVC.modalPresentationStyle = .fullScreen
+ 
++        // 时序：必须在 present **之前**放开闸门，且掩码与全屏页将要声明的完全一致。
++        // UIKit 在 present 的瞬间就会求「App 级方向（AppDelegate → 闸门）∩ 全屏页 supportedInterfaceOrientations」，
++        // 交集为空会直接抛异常：
++        // "Supported orientations has no common orientation with the application, and
++        //  [FullscreenVideoViewController shouldAutorotate] is returning YES"。
++        // 之前闸门只在全屏页的 viewWillAppear 里打开（present 之后），强制横屏下就是空交集 → 崩溃。
++        orientationGate.enterFullscreen(
++            orientationMask: forcesLandscape ? .landscape : .allButUpsideDown
++        )
++
+         navigationController.present(fullscreenVC, animated: true, completion: nil)
+     }
+ }
 diff --git a/DouyinVideoExample/Info.plist b/DouyinVideoExample/Info.plist
 index 5eb3efe..9bb80b1 100644
 --- a/DouyinVideoExample/Info.plist

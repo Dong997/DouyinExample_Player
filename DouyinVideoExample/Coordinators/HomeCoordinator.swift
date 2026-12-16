@@ -124,6 +124,16 @@ class HomeCoordinator: Coordinator {
         fullscreenVC.transitioningDelegate = transitionDelegate
         fullscreenVC.modalPresentationStyle = .fullScreen
 
+        // 时序：必须在 present **之前**放开闸门，且掩码与全屏页将要声明的完全一致。
+        // UIKit 在 present 的瞬间就会求「App 级方向（AppDelegate → 闸门）∩ 全屏页 supportedInterfaceOrientations」，
+        // 交集为空会直接抛异常：
+        // "Supported orientations has no common orientation with the application, and
+        //  [FullscreenVideoViewController shouldAutorotate] is returning YES"。
+        // 之前闸门只在全屏页的 viewWillAppear 里打开（present 之后），强制横屏下就是空交集 → 崩溃。
+        orientationGate.enterFullscreen(
+            orientationMask: forcesLandscape ? .landscape : .allButUpsideDown
+        )
+
         navigationController.present(fullscreenVC, animated: true, completion: nil)
     }
 }
