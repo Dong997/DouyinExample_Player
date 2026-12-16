@@ -110,9 +110,15 @@ class HomeCoordinator: Coordinator {
             onDismiss()
         }
 
+        // 强制横屏：配置打开且视频为横版时，全屏只允许横向。
+        // 若此时窗口还是竖屏，进全屏会伴随一次转屏，快照飞行会因几何变化而错位，
+        // 因此改用淡入淡出（prefersSimpleTransition）。
+        let forcesLandscape = configuration.ui.shouldForceLandscape(aspectRatio: aspectRatio)
+        let isLandscapeWindow = orientationMask == .landscapeLeft || orientationMask == .landscapeRight
         let transitionDelegate = FullscreenVideoTransitioningDelegate(
             originView: originView,
-            fullscreenOrientationMask: orientationMask
+            fullscreenOrientationMask: forcesLandscape ? .landscape : orientationMask,
+            prefersSimpleTransition: forcesLandscape && !isLandscapeWindow
         )
         fullscreenTransitioningDelegate = transitionDelegate
         fullscreenVC.transitioningDelegate = transitionDelegate

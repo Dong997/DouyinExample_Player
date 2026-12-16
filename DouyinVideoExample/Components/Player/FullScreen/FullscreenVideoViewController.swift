@@ -194,10 +194,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         playVideo()
     }
 
-    /// 全屏期间才允许横屏；进入时不强制方向，完全跟随设备
+    /// 全屏期间才允许横屏；方向范围由「强制横屏」配置决定，进入时不强行转屏
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        orientationGate.enterFullscreen()
+        orientationGate.enterFullscreen(orientationMask: fullscreenOrientations)
         refreshInterfaceOrientations()
         updateStatusBarAppearance()
         updateCloseButtonLayout()
@@ -209,9 +209,11 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         // 若 plistOrientations 只有 Portrait，说明构建设置覆盖了 Info.plist（会导致无法横屏）。
         // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
         let plistOrientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations").map { "\($0)" } ?? "nil"
-        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public)")
+        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public), forceLandscape=\(forcesLandscape, privacy: .public)")
         // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
         refreshInterfaceOrientations()
+        // 强制横屏：present 时窗口还是竖屏，这里把它切到横向（跟随设备模式下是空操作）
+        requestLandscapeIfNeeded()
         updateCloseButtonLayout()
         showControls(animated: false)
         scheduleControlsAutoHide()
@@ -270,13 +272,13 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         return .lightContent
     }
 
-    /// 全屏期间声明全向（不含倒置）；退出流程一开始就只声明竖屏，保证回正不被拦住
+    /// 全屏期间声明本页允许的方向；退出流程一开始就只声明竖屏，保证回正不被拦住
     var dySupportedOrientations: UIInterfaceOrientationMask {
-        return isExiting ? .portrait : .allButUpsideDown
+        return isExiting ? .portrait : fullscreenOrientations
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        return isExiting ? .portrait : .allButUpsideDown
+        return isExiting ? .portrait : fullscreenOrientations
     }
 
     override var shouldAutorotate: Bool {
@@ -284,12 +286,28 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     }
 
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
+        // 强制横屏：直接要求横向展示（必须落在 supportedInterfaceOrientations 内）
+        if forcesLandscape, !isExiting {
+            return .landscapeRight
+        }
         // 跟随设备：present 时保持当前方向，不强制转屏（.unknown 时退回竖屏，避免非法值）
         guard let orientation = view.window?.windowScene?.interfaceOrientation,
               orientation != .unknown else {
             return .portrait
         }
         return orientation
+    }
+
+    // MARK: - 全屏方向策略
+
+    /// 强制横屏：配置打开且当前视频是横版（宽高比 > 1）时成立
+    private var forcesLandscape: Bool {
+        return uiConfiguration.shouldForceLandscape(aspectRatio: aspectRatio)
+    }
+
+    /// 全屏期间允许的方向：强制横屏只给横向，否则跟随设备（不含倒置）
+    private var fullscreenOrientations: UIInterfaceOrientationMask {
+        return forcesLandscape ? .landscape : .allButUpsideDown
     }
 
     // MARK: - Private Methods
@@ -360,6 +378,25 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         }
         UIView.animate(withDuration: coordinator.transitionDuration) {
             self.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+
+    /// 强制横屏模式下把窗口切到横向。
+    ///
+    /// present 时窗口仍是竖屏（present 动画从列表小窗开始），所以转屏放在 `viewDidAppear`，
+    /// 旋转的是已经铺满的全屏页，不会让列表页在横屏下被布局一帧。
+    /// 跟随设备模式下本方法为空操作；低版本（< iOS 16）由 UIKit 按
+    /// `supportedInterfaceOrientations` 自行旋转，无需干预。
+    private func requestLandscapeIfNeeded() {
+        guard forcesLandscape, !isExiting else { return }
+        if let orientation = view.window?.windowScene?.interfaceOrientation, orientation.isLandscape {
+            return
+        }
+        guard #available(iOS 16.0, *) else { return }
+        guard let scene = view.window?.windowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
+            // 失败（系统拒绝/窗口不可用）不阻断播放：保持竖屏全屏，退出路径仍然可用
+            AppLog.ui.error("Fullscreen force landscape failed: \(String(describing: error), privacy: .public)")
         }
     }
 

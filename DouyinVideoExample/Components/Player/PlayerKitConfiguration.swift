@@ -121,15 +121,25 @@ public struct PlayerKitConfiguration: Equatable {
         public var previewSeekThrottle: TimeInterval
         /// 全屏手势速度判定阈值（pt/s）
         public var gestureSpeedThreshold: CGFloat
+        /// 全屏是否强制横屏（仅对横版视频生效：宽高比 > 1）。
+        ///
+        /// - `false`（默认，等同改造前行为）：跟随设备——竖着拿是竖屏全屏，横过来是横向全屏；
+        /// - `true`：横版视频进全屏一律锁定横向，设备竖着拿也保持横屏。
+        ///
+        /// 强制横屏由 `PlayerOrientationGate` + 全屏页的 `supportedInterfaceOrientations`
+        /// 共同约束为 `.landscape`；关闭时恢复为允许全部方向（不含倒置）。
+        public var forceLandscapeFullscreen: Bool
 
         public init(
             controlsAutoHide: TimeInterval = 3.0,
             previewSeekThrottle: TimeInterval = 0.08,
-            gestureSpeedThreshold: CGFloat = 40
+            gestureSpeedThreshold: CGFloat = 40,
+            forceLandscapeFullscreen: Bool = false
         ) {
             self.controlsAutoHide = controlsAutoHide
             self.previewSeekThrottle = previewSeekThrottle
             self.gestureSpeedThreshold = gestureSpeedThreshold
+            self.forceLandscapeFullscreen = forceLandscapeFullscreen
         }
     }
 
@@ -157,4 +167,18 @@ public struct PlayerKitConfiguration: Equatable {
 
     /// 与改造前硬编码值完全一致的默认配置
     public static let `default` = PlayerKitConfiguration()
+}
+
+// MARK: - 全屏方向策略
+
+public extension PlayerKitConfiguration.UI {
+    /// 该视频进入全屏时是否强制横屏。
+    ///
+    /// 只有"开关打开 + 视频是横版（宽高比 > 1）"同时成立才强制；
+    /// 竖版视频或宽高比未知时保持跟随设备，避免把竖版内容拉进横屏。
+    /// - Parameter aspectRatio: 视频宽高比（宽 / 高）
+    func shouldForceLandscape(aspectRatio: Double?) -> Bool {
+        guard forceLandscapeFullscreen, let aspectRatio else { return false }
+        return aspectRatio > 1
+    }
 }

@@ -6,14 +6,26 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
     private weak var originView: UIView?
     /// 进入全屏时支持的屏幕方向掩码，用于确定旋转方向
     private let fullscreenOrientationMask: UIInterfaceOrientationMask
+    /// 是否使用简化转场（淡入淡出），用于进全屏会伴随转屏的场景。
+    ///
+    /// 强制横屏时，present 动画开始时窗口还是竖屏，而全屏页最终是横向：
+    /// 此时"从 cell 放大"的快照是按竖屏几何算的，旋转后必然错位，
+    /// 因此改用淡入/淡出，不做快照飞行。
+    private let prefersSimpleTransition: Bool
 
     /// 使用原始容器视图及全屏方向配置初始化转场代理
     /// - Parameters:
     ///   - originView: 原始小窗视频所在视图，用于生成转场快照
     ///   - fullscreenOrientationMask: 目标全屏方向配置
-    init(originView: UIView, fullscreenOrientationMask: UIInterfaceOrientationMask) {
+    ///   - prefersSimpleTransition: 是否跳过快照飞行，改用淡入淡出（进全屏会转屏时为 true）
+    init(
+        originView: UIView,
+        fullscreenOrientationMask: UIInterfaceOrientationMask,
+        prefersSimpleTransition: Bool = false
+    ) {
         self.originView = originView
         self.fullscreenOrientationMask = fullscreenOrientationMask
+        self.prefersSimpleTransition = prefersSimpleTransition
         super.init()
     }
     
@@ -26,7 +38,8 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
     func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
         return FullscreenVideoPresentAnimator(
             originView: originView,
-            fullscreenOrientationMask: fullscreenOrientationMask
+            fullscreenOrientationMask: fullscreenOrientationMask,
+            prefersSimpleTransition: prefersSimpleTransition
         )
     }
     
@@ -36,7 +49,8 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
     func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
         return FullscreenVideoDismissAnimator(
             originView: originView,
-            fullscreenOrientationMask: fullscreenOrientationMask
+            fullscreenOrientationMask: fullscreenOrientationMask,
+            prefersSimpleTransition: prefersSimpleTransition
         )
     }
 }
@@ -47,6 +61,8 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
     private weak var originView: UIView?
     /// 全屏方向掩码，用于确定是否需要横屏旋转
     private let fullscreenOrientationMask: UIInterfaceOrientationMask
+    /// 是否跳过快照飞行，改用淡入（进全屏会转屏时为 true）
+    private let prefersSimpleTransition: Bool
     /// 转场动画时长
     private let animationDuration: TimeInterval = 0.28
     
@@ -54,9 +70,15 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
     /// - Parameters:
     ///   - originView: 原始小窗视频视图
     ///   - fullscreenOrientationMask: 目标全屏方向配置
-    init(originView: UIView?, fullscreenOrientationMask: UIInterfaceOrientationMask) {
+    ///   - prefersSimpleTransition: 是否跳过快照飞行
+    init(
+        originView: UIView?,
+        fullscreenOrientationMask: UIInterfaceOrientationMask,
+        prefersSimpleTransition: Bool = false
+    ) {
         self.originView = originView
         self.fullscreenOrientationMask = fullscreenOrientationMask
+        self.prefersSimpleTransition = prefersSimpleTransition
         super.init()
     }
     
@@ -79,7 +101,7 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
         dimmingView.backgroundColor = .black
         dimmingView.alpha = 0
 
-        let originView = self.originView
+        let originView = prefersSimpleTransition ? nil : self.originView
         let originSnapshot = originView?.snapshotView(afterScreenUpdates: false)
         if let originView, let originSnapshot {
             originSnapshot.frame = originView.convert(originView.bounds, to: containerView)
@@ -124,6 +146,8 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
     private weak var originView: UIView?
     /// 全屏方向掩码，用于确定横竖屏退出策略
     private let fullscreenOrientationMask: UIInterfaceOrientationMask
+    /// 是否跳过快照飞回，改用淡出（进全屏会转屏时为 true）
+    private let prefersSimpleTransition: Bool
     /// 转场动画时长
     private let animationDuration: TimeInterval = 0.24
     
@@ -131,9 +155,15 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
     /// - Parameters:
     ///   - originView: 原始小窗视频视图
     ///   - fullscreenOrientationMask: 当前全屏方向配置
-    init(originView: UIView?, fullscreenOrientationMask: UIInterfaceOrientationMask) {
+    ///   - prefersSimpleTransition: 是否跳过快照飞回
+    init(
+        originView: UIView?,
+        fullscreenOrientationMask: UIInterfaceOrientationMask,
+        prefersSimpleTransition: Bool = false
+    ) {
         self.originView = originView
         self.fullscreenOrientationMask = fullscreenOrientationMask
+        self.prefersSimpleTransition = prefersSimpleTransition
         super.init()
     }
     
@@ -166,7 +196,7 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
         containerView.insertSubview(dimmingView, belowSubview: fromView)
 
         // 回到原位置的路径：快照形变到原 cell 当前 frame
-        if let originView, originView.window != nil,
+        if !prefersSimpleTransition, let originView, originView.window != nil,
            let snapshot = fromView.snapshotView(afterScreenUpdates: false) {
             let targetFrame = originView.convert(originView.bounds, to: containerView)
             snapshot.frame = containerView.bounds

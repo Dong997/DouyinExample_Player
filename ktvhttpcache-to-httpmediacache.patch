@@ -417,13 +417,142 @@ index 92cd829..ae57972 100644
          // 先移除所有监听
          removePlayerObservers()
          if isRenderingFirstFrame {
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
+index ad310e1..d7167f2 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
+@@ -6,14 +6,26 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
+     private weak var originView: UIView?
+     /// 进入全屏时支持的屏幕方向掩码，用于确定旋转方向
+     private let fullscreenOrientationMask: UIInterfaceOrientationMask
++    /// 是否使用简化转场（淡入淡出），用于进全屏会伴随转屏的场景。
++    ///
++    /// 强制横屏时，present 动画开始时窗口还是竖屏，而全屏页最终是横向：
++    /// 此时"从 cell 放大"的快照是按竖屏几何算的，旋转后必然错位，
++    /// 因此改用淡入/淡出，不做快照飞行。
++    private let prefersSimpleTransition: Bool
+ 
+     /// 使用原始容器视图及全屏方向配置初始化转场代理
+     /// - Parameters:
+     ///   - originView: 原始小窗视频所在视图，用于生成转场快照
+     ///   - fullscreenOrientationMask: 目标全屏方向配置
+-    init(originView: UIView, fullscreenOrientationMask: UIInterfaceOrientationMask) {
++    ///   - prefersSimpleTransition: 是否跳过快照飞行，改用淡入淡出（进全屏会转屏时为 true）
++    init(
++        originView: UIView,
++        fullscreenOrientationMask: UIInterfaceOrientationMask,
++        prefersSimpleTransition: Bool = false
++    ) {
+         self.originView = originView
+         self.fullscreenOrientationMask = fullscreenOrientationMask
++        self.prefersSimpleTransition = prefersSimpleTransition
+         super.init()
+     }
+     
+@@ -26,7 +38,8 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
+     func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+         return FullscreenVideoPresentAnimator(
+             originView: originView,
+-            fullscreenOrientationMask: fullscreenOrientationMask
++            fullscreenOrientationMask: fullscreenOrientationMask,
++            prefersSimpleTransition: prefersSimpleTransition
+         )
+     }
+     
+@@ -36,7 +49,8 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
+     func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+         return FullscreenVideoDismissAnimator(
+             originView: originView,
+-            fullscreenOrientationMask: fullscreenOrientationMask
++            fullscreenOrientationMask: fullscreenOrientationMask,
++            prefersSimpleTransition: prefersSimpleTransition
+         )
+     }
+ }
+@@ -47,6 +61,8 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
+     private weak var originView: UIView?
+     /// 全屏方向掩码，用于确定是否需要横屏旋转
+     private let fullscreenOrientationMask: UIInterfaceOrientationMask
++    /// 是否跳过快照飞行，改用淡入（进全屏会转屏时为 true）
++    private let prefersSimpleTransition: Bool
+     /// 转场动画时长
+     private let animationDuration: TimeInterval = 0.28
+     
+@@ -54,9 +70,15 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
+     /// - Parameters:
+     ///   - originView: 原始小窗视频视图
+     ///   - fullscreenOrientationMask: 目标全屏方向配置
+-    init(originView: UIView?, fullscreenOrientationMask: UIInterfaceOrientationMask) {
++    ///   - prefersSimpleTransition: 是否跳过快照飞行
++    init(
++        originView: UIView?,
++        fullscreenOrientationMask: UIInterfaceOrientationMask,
++        prefersSimpleTransition: Bool = false
++    ) {
+         self.originView = originView
+         self.fullscreenOrientationMask = fullscreenOrientationMask
++        self.prefersSimpleTransition = prefersSimpleTransition
+         super.init()
+     }
+     
+@@ -79,7 +101,7 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
+         dimmingView.backgroundColor = .black
+         dimmingView.alpha = 0
+ 
+-        let originView = self.originView
++        let originView = prefersSimpleTransition ? nil : self.originView
+         let originSnapshot = originView?.snapshotView(afterScreenUpdates: false)
+         if let originView, let originSnapshot {
+             originSnapshot.frame = originView.convert(originView.bounds, to: containerView)
+@@ -124,6 +146,8 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+     private weak var originView: UIView?
+     /// 全屏方向掩码，用于确定横竖屏退出策略
+     private let fullscreenOrientationMask: UIInterfaceOrientationMask
++    /// 是否跳过快照飞回，改用淡出（进全屏会转屏时为 true）
++    private let prefersSimpleTransition: Bool
+     /// 转场动画时长
+     private let animationDuration: TimeInterval = 0.24
+     
+@@ -131,9 +155,15 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+     /// - Parameters:
+     ///   - originView: 原始小窗视频视图
+     ///   - fullscreenOrientationMask: 当前全屏方向配置
+-    init(originView: UIView?, fullscreenOrientationMask: UIInterfaceOrientationMask) {
++    ///   - prefersSimpleTransition: 是否跳过快照飞回
++    init(
++        originView: UIView?,
++        fullscreenOrientationMask: UIInterfaceOrientationMask,
++        prefersSimpleTransition: Bool = false
++    ) {
+         self.originView = originView
+         self.fullscreenOrientationMask = fullscreenOrientationMask
++        self.prefersSimpleTransition = prefersSimpleTransition
+         super.init()
+     }
+     
+@@ -166,7 +196,7 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
+         containerView.insertSubview(dimmingView, belowSubview: fromView)
+ 
+         // 回到原位置的路径：快照形变到原 cell 当前 frame
+-        if let originView, originView.window != nil,
++        if !prefersSimpleTransition, let originView, originView.window != nil,
+            let snapshot = fromView.snapshotView(afterScreenUpdates: false) {
+             let targetFrame = originView.convert(originView.bounds, to: containerView)
+             snapshot.frame = containerView.bounds
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index cbaa9d5..c365b59 100644
+index cbaa9d5..6ab71d6 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -199,11 +199,17 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -194,18 +194,26 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         playVideo()
+     }
+ 
+-    /// 全屏期间才允许横屏；进入时不强制方向，完全跟随设备
++    /// 全屏期间才允许横屏；方向范围由「强制横屏」配置决定，进入时不强行转屏
+     override func viewWillAppear(_ animated: Bool) {
          super.viewWillAppear(animated)
-         orientationGate.enterFullscreen()
+-        orientationGate.enterFullscreen()
++        orientationGate.enterFullscreen(orientationMask: fullscreenOrientations)
          refreshInterfaceOrientations()
 +        updateStatusBarAppearance()
          updateCloseButtonLayout()
@@ -435,11 +564,15 @@ index cbaa9d5..c365b59 100644
 +        // 若 plistOrientations 只有 Portrait，说明构建设置覆盖了 Info.plist（会导致无法横屏）。
 +        // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
 +        let plistOrientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations").map { "\($0)" } ?? "nil"
-+        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public)")
++        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public), forceLandscape=\(forcesLandscape, privacy: .public)")
          // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
          refreshInterfaceOrientations()
++        // 强制横屏：present 时窗口还是竖屏，这里把它切到横向（跟随设备模式下是空操作）
++        requestLandscapeIfNeeded()
          updateCloseButtonLayout()
-@@ -236,6 +242,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         showControls(animated: false)
+         scheduleControlsAutoHide()
+@@ -236,6 +244,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          coordinator.animate(alongsideTransition: nil) { [weak self] _ in
              guard let self else { return }
              self.updateCloseButtonLayout()
@@ -450,7 +583,7 @@ index cbaa9d5..c365b59 100644
              // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
              if self.pendingDismissAfterRotation, size.height >= size.width {
                  self.performDismiss()
-@@ -248,11 +258,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -248,18 +260,25 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          return true
      }
  
@@ -462,15 +595,55 @@ index cbaa9d5..c365b59 100644
          return true
      }
  
+-    /// 全屏期间声明全向（不含倒置）；退出流程一开始就只声明竖屏，保证回正不被拦住
 +    /// 黑底播放页用浅色状态栏文字，避免转场瞬间出现深色文字
 +    override var preferredStatusBarStyle: UIStatusBarStyle {
 +        return .lightContent
 +    }
 +
-     /// 全屏期间声明全向（不含倒置）；退出流程一开始就只声明竖屏，保证回正不被拦住
++    /// 全屏期间声明本页允许的方向；退出流程一开始就只声明竖屏，保证回正不被拦住
      var dySupportedOrientations: UIInterfaceOrientationMask {
-         return isExiting ? .portrait : .allButUpsideDown
-@@ -333,6 +350,19 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+-        return isExiting ? .portrait : .allButUpsideDown
++        return isExiting ? .portrait : fullscreenOrientations
+     }
+ 
+     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+-        return isExiting ? .portrait : .allButUpsideDown
++        return isExiting ? .portrait : fullscreenOrientations
+     }
+ 
+     override var shouldAutorotate: Bool {
+@@ -267,6 +286,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     }
+ 
+     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
++        // 强制横屏：直接要求横向展示（必须落在 supportedInterfaceOrientations 内）
++        if forcesLandscape, !isExiting {
++            return .landscapeRight
++        }
+         // 跟随设备：present 时保持当前方向，不强制转屏（.unknown 时退回竖屏，避免非法值）
+         guard let orientation = view.window?.windowScene?.interfaceOrientation,
+               orientation != .unknown else {
+@@ -275,6 +298,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         return orientation
+     }
+ 
++    // MARK: - 全屏方向策略
++
++    /// 强制横屏：配置打开且当前视频是横版（宽高比 > 1）时成立
++    private var forcesLandscape: Bool {
++        return uiConfiguration.shouldForceLandscape(aspectRatio: aspectRatio)
++    }
++
++    /// 全屏期间允许的方向：强制横屏只给横向，否则跟随设备（不含倒置）
++    private var fullscreenOrientations: UIInterfaceOrientationMask {
++        return forcesLandscape ? .landscape : .allButUpsideDown
++    }
++
+     // MARK: - Private Methods
+ 
+     /// 当前界面方向对应的 mask，用于竖屏全屏 / 横向全屏共用同一套安全区计算
+@@ -333,6 +368,38 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          return view.bounds.height >= view.bounds.width
      }
  
@@ -487,10 +660,29 @@ index cbaa9d5..c365b59 100644
 +        }
 +    }
 +
++    /// 强制横屏模式下把窗口切到横向。
++    ///
++    /// present 时窗口仍是竖屏（present 动画从列表小窗开始），所以转屏放在 `viewDidAppear`，
++    /// 旋转的是已经铺满的全屏页，不会让列表页在横屏下被布局一帧。
++    /// 跟随设备模式下本方法为空操作；低版本（< iOS 16）由 UIKit 按
++    /// `supportedInterfaceOrientations` 自行旋转，无需干预。
++    private func requestLandscapeIfNeeded() {
++        guard forcesLandscape, !isExiting else { return }
++        if let orientation = view.window?.windowScene?.interfaceOrientation, orientation.isLandscape {
++            return
++        }
++        guard #available(iOS 16.0, *) else { return }
++        guard let scene = view.window?.windowScene else { return }
++        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
++            // 失败（系统拒绝/窗口不可用）不阻断播放：保持竖屏全屏，退出路径仍然可用
++            AppLog.ui.error("Fullscreen force landscape failed: \(String(describing: error), privacy: .public)")
++        }
++    }
++
      private func requestPortraitBeforeDismiss() {
          pendingDismissAfterRotation = true
          if #available(iOS 16.0, *) {
-@@ -406,7 +436,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -406,7 +473,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
      private func pauseForSystemEvent(reason: String) {
          guard player.state == .playing else { return }
          player.pause()
@@ -499,7 +691,7 @@ index cbaa9d5..c365b59 100644
          showControls(animated: false)
          cancelControlsAutoHide()
      }
-@@ -482,10 +512,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -482,10 +549,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
  
      private func updateCloseButtonLayout() {
          guard closeButton.superview != nil else { return }
@@ -511,6 +703,55 @@ index cbaa9d5..c365b59 100644
          closeButton.snp.remakeConstraints { make in
              make.leading.equalToSuperview().offset(layout.leading)
              make.top.equalToSuperview().offset(layout.top)
+diff --git a/DouyinVideoExample/Components/Player/PlayerKitConfiguration.swift b/DouyinVideoExample/Components/Player/PlayerKitConfiguration.swift
+index 1a716e7..318b75b 100644
+--- a/DouyinVideoExample/Components/Player/PlayerKitConfiguration.swift
++++ b/DouyinVideoExample/Components/Player/PlayerKitConfiguration.swift
+@@ -121,15 +121,25 @@ public struct PlayerKitConfiguration: Equatable {
+         public var previewSeekThrottle: TimeInterval
+         /// 全屏手势速度判定阈值（pt/s）
+         public var gestureSpeedThreshold: CGFloat
++        /// 全屏是否强制横屏（仅对横版视频生效：宽高比 > 1）。
++        ///
++        /// - `false`（默认，等同改造前行为）：跟随设备——竖着拿是竖屏全屏，横过来是横向全屏；
++        /// - `true`：横版视频进全屏一律锁定横向，设备竖着拿也保持横屏。
++        ///
++        /// 强制横屏由 `PlayerOrientationGate` + 全屏页的 `supportedInterfaceOrientations`
++        /// 共同约束为 `.landscape`；关闭时恢复为允许全部方向（不含倒置）。
++        public var forceLandscapeFullscreen: Bool
+ 
+         public init(
+             controlsAutoHide: TimeInterval = 3.0,
+             previewSeekThrottle: TimeInterval = 0.08,
+-            gestureSpeedThreshold: CGFloat = 40
++            gestureSpeedThreshold: CGFloat = 40,
++            forceLandscapeFullscreen: Bool = false
+         ) {
+             self.controlsAutoHide = controlsAutoHide
+             self.previewSeekThrottle = previewSeekThrottle
+             self.gestureSpeedThreshold = gestureSpeedThreshold
++            self.forceLandscapeFullscreen = forceLandscapeFullscreen
+         }
+     }
+ 
+@@ -158,3 +168,17 @@ public struct PlayerKitConfiguration: Equatable {
+     /// 与改造前硬编码值完全一致的默认配置
+     public static let `default` = PlayerKitConfiguration()
+ }
++
++// MARK: - 全屏方向策略
++
++public extension PlayerKitConfiguration.UI {
++    /// 该视频进入全屏时是否强制横屏。
++    ///
++    /// 只有"开关打开 + 视频是横版（宽高比 > 1）"同时成立才强制；
++    /// 竖版视频或宽高比未知时保持跟随设备，避免把竖版内容拉进横屏。
++    /// - Parameter aspectRatio: 视频宽高比（宽 / 高）
++    func shouldForceLandscape(aspectRatio: Double?) -> Bool {
++        guard forceLandscapeFullscreen, let aspectRatio else { return false }
++        return aspectRatio > 1
++    }
++}
 diff --git a/DouyinVideoExample/Components/Player/PlayerManager/DYPlaybackService.swift b/DouyinVideoExample/Components/Player/PlayerManager/DYPlaybackService.swift
 index 5eb58da..7841dd1 100644
 --- a/DouyinVideoExample/Components/Player/PlayerManager/DYPlaybackService.swift
@@ -921,6 +1162,39 @@ index 70046c3..4544445 100644
 -        }
 -    }
 -}
+diff --git a/DouyinVideoExample/Components/Player/Utils/PlayerOrientationGate.swift b/DouyinVideoExample/Components/Player/Utils/PlayerOrientationGate.swift
+index 5398efb..a26b318 100644
+--- a/DouyinVideoExample/Components/Player/Utils/PlayerOrientationGate.swift
++++ b/DouyinVideoExample/Components/Player/Utils/PlayerOrientationGate.swift
+@@ -14,16 +14,25 @@ final class PlayerOrientationGate {
+ 
+     private(set) var isFullscreenActive = false
+ 
+-    /// 当前允许的方向：全屏中为全向（不含倒置），否则锁竖屏
++    /// 全屏期间允许的方向。
++    /// - 跟随设备（默认）：`.allButUpsideDown`
++    /// - 强制横屏：`.landscape`
++    private(set) var fullscreenOrientations: UIInterfaceOrientationMask = .allButUpsideDown
++
++    /// 当前允许的方向：全屏中取全屏方向，否则锁竖屏
+     var supportedOrientations: UIInterfaceOrientationMask {
+-        isFullscreenActive ? .allButUpsideDown : .portrait
++        isFullscreenActive ? fullscreenOrientations : .portrait
+     }
+ 
+-    func enterFullscreen() {
++    /// 进入全屏并声明本页允许的方向
++    /// - Parameter orientationMask: 全屏页允许的方向，默认跟随设备（不含倒置）
++    func enterFullscreen(orientationMask: UIInterfaceOrientationMask = .allButUpsideDown) {
++        fullscreenOrientations = orientationMask
+         isFullscreenActive = true
+     }
+ 
+     func exitFullscreen() {
+         isFullscreenActive = false
++        fullscreenOrientations = .allButUpsideDown
+     }
+ }
 diff --git a/DouyinVideoExample/Controllers/HomeViewController.swift b/DouyinVideoExample/Controllers/HomeViewController.swift
 index dbaec6f..e5f28ca 100644
 --- a/DouyinVideoExample/Controllers/HomeViewController.swift
@@ -1107,6 +1381,27 @@ index dbaec6f..e5f28ca 100644
      }
  
      func controlViewDidTapFullscreen(_ controlView: DYPlayerControlView) {
+diff --git a/DouyinVideoExample/Coordinators/HomeCoordinator.swift b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
+index 6435c19..f7827b5 100644
+--- a/DouyinVideoExample/Coordinators/HomeCoordinator.swift
++++ b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
+@@ -110,9 +110,15 @@ class HomeCoordinator: Coordinator {
+             onDismiss()
+         }
+ 
++        // 强制横屏：配置打开且视频为横版时，全屏只允许横向。
++        // 若此时窗口还是竖屏，进全屏会伴随一次转屏，快照飞行会因几何变化而错位，
++        // 因此改用淡入淡出（prefersSimpleTransition）。
++        let forcesLandscape = configuration.ui.shouldForceLandscape(aspectRatio: aspectRatio)
++        let isLandscapeWindow = orientationMask == .landscapeLeft || orientationMask == .landscapeRight
+         let transitionDelegate = FullscreenVideoTransitioningDelegate(
+             originView: originView,
+-            fullscreenOrientationMask: orientationMask
++            fullscreenOrientationMask: forcesLandscape ? .landscape : orientationMask,
++            prefersSimpleTransition: forcesLandscape && !isLandscapeWindow
+         )
+         fullscreenTransitioningDelegate = transitionDelegate
+         fullscreenVC.transitioningDelegate = transitionDelegate
 diff --git a/DouyinVideoExample/Info.plist b/DouyinVideoExample/Info.plist
 index 5eb3efe..9bb80b1 100644
 --- a/DouyinVideoExample/Info.plist

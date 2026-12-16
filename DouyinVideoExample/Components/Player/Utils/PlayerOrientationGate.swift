@@ -14,16 +14,25 @@ final class PlayerOrientationGate {
 
     private(set) var isFullscreenActive = false
 
-    /// 当前允许的方向：全屏中为全向（不含倒置），否则锁竖屏
+    /// 全屏期间允许的方向。
+    /// - 跟随设备（默认）：`.allButUpsideDown`
+    /// - 强制横屏：`.landscape`
+    private(set) var fullscreenOrientations: UIInterfaceOrientationMask = .allButUpsideDown
+
+    /// 当前允许的方向：全屏中取全屏方向，否则锁竖屏
     var supportedOrientations: UIInterfaceOrientationMask {
-        isFullscreenActive ? .allButUpsideDown : .portrait
+        isFullscreenActive ? fullscreenOrientations : .portrait
     }
 
-    func enterFullscreen() {
+    /// 进入全屏并声明本页允许的方向
+    /// - Parameter orientationMask: 全屏页允许的方向，默认跟随设备（不含倒置）
+    func enterFullscreen(orientationMask: UIInterfaceOrientationMask = .allButUpsideDown) {
+        fullscreenOrientations = orientationMask
         isFullscreenActive = true
     }
 
     func exitFullscreen() {
         isFullscreenActive = false
+        fullscreenOrientations = .allButUpsideDown
     }
 }
