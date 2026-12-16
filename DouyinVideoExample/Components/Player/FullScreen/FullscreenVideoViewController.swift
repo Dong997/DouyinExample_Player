@@ -199,6 +199,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         super.viewWillAppear(animated)
         orientationGate.enterFullscreen()
         refreshInterfaceOrientations()
+        updateStatusBarAppearance()
         updateCloseButtonLayout()
     }
     
@@ -256,9 +257,16 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         return true
     }
 
-    /// 状态栏交给系统：全屏时隐藏（不再使用已废弃的 UIApplication.setStatusBarHidden）
+    /// 状态栏交给系统按页面决定（`UIViewControllerBasedStatusBarAppearance = YES`）：
+    /// 本页恒定隐藏，退出流程（回正 → dismiss）期间也保持隐藏，
+    /// 避免状态栏在横屏或转场中途闪一下；恢复显示由 dismiss 后露出的列表页负责。
     override var prefersStatusBarHidden: Bool {
         return true
+    }
+
+    /// 黑底播放页用浅色状态栏文字，避免转场瞬间出现深色文字
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        return .lightContent
     }
 
     /// 全屏期间声明全向（不含倒置）；退出流程一开始就只声明竖屏，保证回正不被拦住
@@ -339,6 +347,19 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
 
     private var isPortraitLayout: Bool {
         return view.bounds.height >= view.bounds.width
+    }
+
+    /// 刷新状态栏显隐/样式。
+    /// 放进转场协调器的动画块里，让状态栏的收起与 present/dismiss 动画同时发生，
+    /// 避免"先按旧状态画一帧、再跳变隐藏"的闪动。
+    private func updateStatusBarAppearance() {
+        guard let coordinator = transitionCoordinator else {
+            setNeedsStatusBarAppearanceUpdate()
+            return
+        }
+        UIView.animate(withDuration: coordinator.transitionDuration) {
+            self.setNeedsStatusBarAppearanceUpdate()
+        }
     }
 
     private func requestPortraitBeforeDismiss() {
@@ -490,10 +511,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
 
     private func updateCloseButtonLayout() {
         guard closeButton.superview != nil else { return }
-        let layout = DYLayoutMetrics.fullscreenCloseButtonLayout(
-            for: self,
-            orientationMask: currentOrientationMask
-        )
+        let layout = DYLayoutMetrics.fullscreenCloseButtonLayout(for: self)
         closeButton.snp.remakeConstraints { make in
             make.leading.equalToSuperview().offset(layout.leading)
             make.top.equalToSuperview().offset(layout.top)
