@@ -204,6 +204,11 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // 诊断：确认构建产物里的方向声明与闸门状态。
+        // 若 plistOrientations 只有 Portrait，说明构建设置覆盖了 Info.plist（会导致无法横屏）。
+        // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
+        let plistOrientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations").map { "\($0)" } ?? "nil"
+        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations), gateActive=\(orientationGate.isFullscreenActive), declared=\(supportedInterfaceOrientations.rawValue)")
         // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
         refreshInterfaceOrientations()
         updateCloseButtonLayout()
@@ -236,6 +241,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             guard let self else { return }
             self.updateCloseButtonLayout()
+            // 诊断：确认旋转后容器真的按新 bounds 重排（期望 view/window/容器三者尺寸一致）
+            let windowSize = self.view.window?.bounds.size ?? .zero
+            AppLog.ui.info("Fullscreen transition done: target=\(size), view=\(self.view.bounds.size), window=\(windowSize), container=\(self.playerContainerView.frame.size), orientation=\(self.currentOrientationMask.rawValue)")
             // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
             if self.pendingDismissAfterRotation, size.height >= size.width {
                 self.performDismiss()
