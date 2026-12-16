@@ -1,3 +1,7 @@
+//
+//  转场机制（容器脱离约束 → frame 动画 → 装回约束、先转屏再动画、容器铺满 window）参考自
+//  AlloyPlayer (https://github.com/sunimp/AlloyPlayer)，MIT License, Copyright (c) 2026 Sun。
+//
 import UIKit
 import AVFoundation
 import SnapKit
@@ -29,6 +33,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private let orientationGate: PlayerOrientationGate
     /// 退出流程状态：回正 → dismiss 只允许执行一次
     private var isExiting = false
+    /// 进场等待旋转完成：强制横屏时先转屏、等真实回调到了再展开
+    private var pendingEntryAfterRotation = false
     private var hasDismissed = false
     private var pendingDismissAfterRotation = false
     private var dismissFallbackWorkItem: DispatchWorkItem?
@@ -212,10 +218,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
         let plistOrientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations").map { "\($0)" } ?? "nil"
         AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public), forceLandscape=\(forcesLandscape, privacy: .public)")
-        // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
+        // 二次声明：浮层 window 显示后窗口才真正可用，这里再触发一次方向刷新
         refreshInterfaceOrientations()
-        // 强制横屏：present 时窗口还是竖屏，这里把它切到横向（跟随设备模式下是空操作）
-        requestLandscapeIfNeeded()
+        // 强制横屏的转屏不再在这里发起：由浮层在"进场前"调 requestEntryLandscape()，
+        // 保证"先转屏、再展开"的次序（与 AlloyPlayer 一致）
         updateCloseButtonLayout()
         showControls(animated: false)
         scheduleControlsAutoHide()
@@ -250,6 +256,11 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             // os.Logger 插值不支持 CGSize，尺寸统一用 dyLogString 转成 "宽x高"
             let windowSize = self.view.window?.bounds.size ?? .zero
             AppLog.ui.info("Fullscreen transition done: target=\(size.dyLogString, privacy: .public), view=\(self.view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(self.currentOrientationMask.rawValue, privacy: .public)")
+            // 强制横屏进场：旋转真实完成后再展开，避免"转完又从变小大"
+            if self.pendingEntryAfterRotation {
+                self.pendingEntryAfterRotation = false
+                self.runEntry()
+            }
             // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
             if self.pendingDismissAfterRotation, size.height >= size.width {
                 self.performDismiss()
@@ -394,24 +405,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         }
     }
 
-    /// 强制横屏模式下把窗口切到横向。
-    ///
-    /// present 时窗口仍是竖屏（present 动画从列表小窗开始），所以转屏放在 `viewDidAppear`，
-    /// 旋转的是已经铺满的全屏页，不会让列表页在横屏下被布局一帧。
-    /// 跟随设备模式下本方法为空操作；低版本（< iOS 16）由 UIKit 按
-    /// `supportedInterfaceOrientations` 自行旋转，无需干预。
-    private func requestLandscapeIfNeeded() {
-        guard forcesLandscape, !isExiting else { return }
-        if let orientation = view.window?.windowScene?.interfaceOrientation, orientation.isLandscape {
-            return
-        }
-        guard #available(iOS 16.0, *) else { return }
-        guard let scene = view.window?.windowScene else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
-            // 失败（系统拒绝/窗口不可用）不阻断播放：保持竖屏全屏，退出路径仍然可用
-            AppLog.ui.error("Fullscreen force landscape failed: \(String(describing: error), privacy: .public)")
-        }
-    }
 
     private func requestPortraitBeforeDismiss() {
         pendingDismissAfterRotation = true
@@ -446,94 +439,114 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         onRequestClose?()
     }
 
-    // MARK: - 浮层转场（真实视图形变，零快照）
+    // MARK: - 浮层转场（对齐 AlloyPlayer 的做法：先脱离约束 → frame 动画 → 动画结束再装回约束）
+    //
+    // 为什么不用 transform：
+    // 1. 非等比缩放会拉伸 AVPlayerLayer 的画面（视频变形）；
+    // 2. transform 的位移是相对父视图 bounds 的绝对值，一旦中途发生旋转，bounds 变了，
+    //    同一 transform 映射到的屏幕位置就全错，动画结束后会"从小突然变大"；
+    // 3. 对约束驱动的容器做 transform，子视图布局在动画中反复重排，画面会闪。
+    // AlloyPlayer 的 FullscreenCoordinator 用的是"视图 frame 动画 + 约束装卸"，这里照搬该机制。
 
-    /// 把播放器容器形变到本页坐标里的 `sourceRect`（进场起点），黑底先透明
-    func prepareZoomEntry(from sourceRect: CGRect) {
+    /// 转场时长（与参考项目一致：0.25 ~ 0.28s）
+    private static let transitionDuration: TimeInterval = 0.28
+
+    /// 容器当前是否处于 frame 模式（约束已被摘掉）
+    private var isContainerInFrameMode = false
+
+    /// 进场准备：容器摘掉四边约束、切到 frame 模式，并摆到本页坐标里的起点矩形
+    func prepareEntry(from sourceRect: CGRect) {
         view.layoutIfNeeded()
-        view.backgroundColor = UIColor.black.withAlphaComponent(0)
-        playerContainerView.transform = Self.transform(mapping: sourceRect, to: playerContainerView.bounds)
+        detachContainerConstraints()
+        playerContainerView.frame = sourceRect
     }
 
-    /// 进场动画：从原小窗放大到铺满
-    func runZoomEntry(duration: TimeInterval, completion: (() -> Void)? = nil) {
+    /// 进场动画：容器 frame 从起点撑满整页
+    func runEntry(completion: (() -> Void)? = nil) {
         UIView.animate(
-            withDuration: duration,
-            delay: 0,
-            options: [.curveEaseOut, .beginFromCurrentState]
-        ) {
-            self.view.backgroundColor = .black
-            self.playerContainerView.transform = .identity
-        } completion: { _ in
-            self.view.backgroundColor = .black
-            self.playerContainerView.transform = .identity
-            completion?()
-        }
-    }
-
-    /// 淡入进场（强制横屏模式：进场伴随转屏，几何动画会被打断）
-    func prepareFadeEntry() {
-        view.layoutIfNeeded()
-        view.alpha = 0
-    }
-
-    /// 淡入进场动画
-    func runFadeEntry(duration: TimeInterval, completion: (() -> Void)? = nil) {
-        UIView.animate(
-            withDuration: duration,
-            delay: 0,
-            options: [.curveEaseOut, .beginFromCurrentState]
-        ) {
-            self.view.alpha = 1
-        } completion: { _ in
-            self.view.alpha = 1
-            completion?()
-        }
-    }
-
-    /// 退场动画：真实画面收缩到原 cell 位置，黑底淡出
-    /// - Parameters:
-    ///   - targetRect: 目标矩形（本页坐标）
-    ///   - duration: 时长
-    ///   - completion: 动画结束回调（调用方在这之后才迁回播放器并收窗）
-    func runZoomExit(to targetRect: CGRect, duration: TimeInterval, completion: @escaping () -> Void) {
-        view.layoutIfNeeded()
-        let target = Self.transform(mapping: targetRect, to: playerContainerView.bounds)
-        UIView.animate(
-            withDuration: duration,
+            withDuration: Self.transitionDuration,
             delay: 0,
             options: [.curveEaseInOut, .beginFromCurrentState]
         ) {
-            self.view.backgroundColor = UIColor.black.withAlphaComponent(0)
-            self.playerContainerView.transform = target
+            self.playerContainerView.frame = self.view.bounds
+            self.view.layoutIfNeeded()
         } completion: { _ in
-            // 复位变换：随即播放器视图会被迁回 cell，这里不能留残余 transform
-            self.playerContainerView.transform = .identity
+            self.attachContainerConstraints()
+            completion?()
+        }
+    }
+
+    /// 退场动画：容器 frame 收缩到目标矩形；结束后由调用方把画面迁回 cell 并收窗
+    func runExit(to targetRect: CGRect, completion: @escaping () -> Void) {
+        view.layoutIfNeeded()
+        detachContainerConstraints()
+        UIView.animate(
+            withDuration: Self.transitionDuration,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState]
+        ) {
+            self.playerContainerView.frame = targetRect
+            self.view.layoutIfNeeded()
+        } completion: { _ in
             completion()
         }
+    }
+
+    /// 强制横屏：先把窗口转到横向，等真实的旋转回调到了再展开。
+    /// 与参考项目"先 rotate、再 animateTransition"的先后次序一致；
+    /// 旋转与展开并行是"旋转后又从小变大"的直接成因。
+    func requestEntryLandscape() {
+        guard forcesLandscape else {
+            runEntry()
+            return
+        }
+        if let orientation = view.window?.windowScene?.interfaceOrientation, orientation.isLandscape {
+            runEntry()
+            return
+        }
+        // 低版本交回给系统按声明旋转，这里不阻塞进场
+        guard #available(iOS 16.0, *) else {
+            runEntry()
+            return
+        }
+        guard let scene = view.window?.windowScene else {
+            runEntry()
+            return
+        }
+        pendingEntryAfterRotation = true
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { [weak self] error in
+            guard let self else { return }
+            AppLog.ui.error("Fullscreen entry rotate failed: \(String(describing: error), privacy: .public)")
+            // 转屏失败也必须把进场跑完，否则容器会停在小窗位置（画面看起来"没进全屏"）
+            guard self.pendingEntryAfterRotation else { return }
+            self.pendingEntryAfterRotation = false
+            self.runEntry()
+        }
+    }
+
+    /// 摘掉容器的四边约束，切到 frame 模式
+    private func detachContainerConstraints() {
+        guard !isContainerInFrameMode else { return }
+        isContainerInFrameMode = true
+        playerContainerView.snp.removeConstraints()
+        playerContainerView.translatesAutoresizingMaskIntoConstraints = true
+    }
+
+    /// 动画结束把四边约束装回去（frame 模式只用于转场期间）
+    private func attachContainerConstraints() {
+        guard isContainerInFrameMode else { return }
+        isContainerInFrameMode = false
+        playerContainerView.snp.remakeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+        playerContainerView.translatesAutoresizingMaskIntoConstraints = false
+        view.layoutIfNeeded()
     }
 
     /// 退出后恢复进全屏前的填充方式（在容器迁回 cell 之前调用，小窗观感不变）
     func restorePlaybackAfterExit() {
         updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
     }
-
-    /// 计算把 `bounds` 形变到 `targetRect` 的变换（只影响渲染，不改约束，内部布局不跳）
-    private static func transform(mapping targetRect: CGRect, to bounds: CGRect) -> CGAffineTransform {
-        guard bounds.width > 0, bounds.height > 0, targetRect.width > 0, targetRect.height > 0 else {
-            return .identity
-        }
-        return CGAffineTransform(
-            scaleX: targetRect.width / bounds.width,
-            y: targetRect.height / bounds.height
-        ).concatenating(
-            CGAffineTransform(
-                translationX: targetRect.midX - bounds.midX,
-                y: targetRect.midY - bounds.midY
-            )
-        )
-    }
-
 
     private func hideSpeedSelector() {
         isSpeedSelectorVisible = false

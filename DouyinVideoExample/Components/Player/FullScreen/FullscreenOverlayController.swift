@@ -1,3 +1,7 @@
+//
+//  转场机制（容器脱离约束 → frame 动画 → 装回约束、先转屏再动画、容器铺满 window）参考自
+//  AlloyPlayer (https://github.com/sunimp/AlloyPlayer)，MIT License, Copyright (c) 2026 Sun。
+//
 import UIKit
 
 /// 全屏浮层控制器：用独立 `UIWindow` 承载真实播放器视图，替代原先的 present 独立页。
@@ -32,9 +36,6 @@ final class FullscreenOverlayController {
     private var onDismiss: (() -> Void)?
     /// 退出动画进行中，防重入
     private var isDismissing = false
-
-    /// 进场 / 退场动画时长
-    private let transitionDuration: TimeInterval = 0.28
 
     init(
         configuration: PlayerKitConfiguration,
@@ -115,18 +116,14 @@ final class FullscreenOverlayController {
         contentVC.view.frame = window.bounds
         contentVC.view.layoutIfNeeded()
 
-        if forcesLandscape {
-            // 强制横屏：进场要伴随一次转屏，几何动画会被转屏打断，改为淡入（转屏在 viewDidAppear 里发起）
-            contentVC.prepareFadeEntry()
-            window.isHidden = false
-            contentVC.runFadeEntry(duration: transitionDuration)
-        } else {
-            // 跟随设备：从原小窗位置放大，全程真实画面
-            let startRect = screenRect(of: originView, in: contentVC.view)
-            contentVC.prepareZoomEntry(from: startRect)
-            window.isHidden = false
-            contentVC.runZoomEntry(duration: transitionDuration)
-        }
+        // 对齐 AlloyPlayer 的进入次序：先把播放器视图摆到原小窗位置（frame 模式），
+        // 再显示窗口，再（必要时先转屏）展开。
+        let startRect = screenRect(of: originView, in: contentVC.view)
+        contentVC.prepareEntry(from: startRect)
+        window.isHidden = false
+        // 跟随设备：直接展开；强制横屏：先 requestGeometryUpdate 转屏，
+        // 等 viewWillTransition 真实回调到了再展开（旋转与展开并行会导致"旋转后又从小变大"）
+        contentVC.requestEntryLandscape()
     }
 
     // MARK: - 退出
@@ -165,7 +162,7 @@ final class FullscreenOverlayController {
             finish()
             return
         }
-        content.runZoomExit(to: targetRect, duration: transitionDuration, completion: finish)
+        content.runExit(to: targetRect) { finish() }
     }
 
     // MARK: - 坐标换算
