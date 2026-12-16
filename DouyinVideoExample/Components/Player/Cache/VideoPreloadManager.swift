@@ -167,12 +167,12 @@ public class VideoPreloadManager {
         debounceWorkItem = Task { [weak self] in
             try? await Task.sleep(nanoseconds: self?.debounceIntervalNanos ?? 150_000_000)
             guard !Task.isCancelled else { return }
-            self?.performStrategyUpdate(currentURL: currentURL, allURLs: allURLs, currentIndex: currentIndex)
+            await self?.performStrategyUpdate(currentURL: currentURL, allURLs: allURLs, currentIndex: currentIndex)
         }
     }
 
     /// 实际执行策略计算（由防抖调度）
-    private func performStrategyUpdate(currentURL: URL?, allURLs: [URL], currentIndex: Int?) {
+    private func performStrategyUpdate(currentURL: URL?, allURLs: [URL], currentIndex: Int?) async {
         self.currentAllURLs = allURLs
         self.pruneCacheReadinessSnapshots(keeping: Set(allURLs))
 
@@ -228,7 +228,7 @@ public class VideoPreloadManager {
 
         let newInWindow = urlSet.subtracting(previousWindow)
         for url in newInWindow {
-            if self.isCacheReadyForCurrentPreload(url) {
+            if await self.isCacheReadyForCurrentPreload(url) {
                 self.totalPreloadHits += 1
             }
         }
@@ -240,7 +240,7 @@ public class VideoPreloadManager {
         #else
         AppLog.preload.info("Preload window resolved currentIndex=\(String(describing: resolvedCurrentIndex)), current=\(currentURL?.lastPathComponent ?? "nil"), window=\(self.shortURLList(orderedPreloadURLs)), new=\(self.shortURLList(Array(newInWindow)))")
         #endif
-        self.schedulePreloads()
+        await self.schedulePreloads()
     }
 
     private func resolveCurrentIndex(currentURL: URL?, allURLs: [URL], currentIndex: Int?) -> Int? {
@@ -271,7 +271,8 @@ public class VideoPreloadManager {
     }
 
     /// 调度预加载任务：取消越界的，启动窗口内的，遵守并发限制
-    private func schedulePreloads() {
+    /// 缓存命中判断走 HTTPMediaCache 的异步查询接口，因此本方法为 async
+    private func schedulePreloads() async {
         let toCancel = runningPreloads.subtracting(preloadingUrls)
         for url in toCancel {
             cache.cancelPreload(for: url)
@@ -283,10 +284,13 @@ public class VideoPreloadManager {
             #endif
         }
 
-        let candidates = preloadURLPriorityOrder.filter { url in
-            preloadingUrls.contains(url) &&
-            !runningPreloads.contains(url) &&
-            !isCacheReadyForCurrentPreload(url)
+        var candidates: [URL] = []
+        for url in preloadURLPriorityOrder {
+            guard preloadingUrls.contains(url), !runningPreloads.contains(url) else { continue }
+            if await isCacheReadyForCurrentPreload(url) {
+                continue
+            }
+            candidates.append(url)
         }
 
         AppLog.preload.debug("Preload schedule candidates=\(self.shortURLList(candidates)), running=\(self.shortURLList(Array(self.runningPreloads))), maxConcurrent=\(self.maxConcurrentPreloads)")
@@ -321,18 +325,18 @@ public class VideoPreloadManager {
     }
 
     /// 清理所有磁盘缓存
-    public func clearDiskCache() {
-        cache.clearAllCache()
+    public func clearDiskCache() async {
+        await cache.clearAllCache()
         cacheReadinessSnapshots.removeAll()
     }
 
     /// 清理指定 URL 的缓存
-    public func clearCache(for url: URL) {
-        cache.clearCache(for: url)
+    public func clearCache(for url: URL) async {
+        await cache.clearCache(for: url)
         cacheReadinessSnapshots.removeValue(forKey: url)
     }
 
-    private func isCacheReadyForCurrentPreload(_ url: URL) -> Bool {
+    private func isCacheReadyForCurrentPreload(_ url: URL) async -> Bool {
         let now = Date()
         if let snapshot = cacheReadinessSnapshots[url],
            snapshot.requiredLength == preloadSize,
@@ -340,7 +344,10 @@ public class VideoPreloadManager {
             return snapshot.isReady
         }
 
-        let isReady = cache.hasCachedData(for: url, minimumLength: preloadSize) || cache.isFullyCached(for: url)
+        var isReady = await cache.hasCachedData(for: url, minimumLength: preloadSize)
+        if !isReady {
+            isReady = await cache.isFullyCached(for: url)
+        }
         cacheReadinessSnapshots[url] = CacheReadinessSnapshot(
             requiredLength: preloadSize,
             isReady: isReady,
@@ -379,7 +386,7 @@ public class VideoPreloadManager {
                 AppLog.preload.info("Preload finished url=\(url.lastPathComponent)")
                 #endif
             }
-            self.schedulePreloads()
+            await self.schedulePreloads()
             self.checkAndAdjustPreloadSize()
         }
     }
@@ -398,7 +405,7 @@ public class VideoPreloadManager {
                 AppLog.preload.warning("Preload failed url=\(url.lastPathComponent)")
                 #endif
             }
-            self.schedulePreloads()
+            await self.schedulePreloads()
             self.checkAndAdjustPreloadSize()
         }
     }

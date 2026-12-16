@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A11C0DE9F1D2A3B4C5D60001 /* HTTPMediaCache in Frameworks */ = {isa = PBXBuildFile; productRef = A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */; };
 		B69B01421FC962DD08D7911B /* Pods_DouyinVideoExample.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F7EEDCDB1CCE50EA7D574BF0 /* Pods_DouyinVideoExample.framework */; };
 /* End PBXBuildFile section */
 
@@ -72,6 +73,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11C0DE9F1D2A3B4C5D60001 /* HTTPMediaCache in Frameworks */,
 				B69B01421FC962DD08D7911B /* Pods_DouyinVideoExample.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -153,6 +155,9 @@
 				8F9DE03B2EE9165000F35415 /* DouyinVideoExample */,
 			);
 			name = DouyinVideoExample;
+			packageProductDependencies = (
+				A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */,
+			);
 			productName = DouyinVideoExample;
 			productReference = 8F9DE0392EE9165000F35415 /* DouyinVideoExample.app */;
 			productType = "com.apple.product-type.application";
@@ -232,6 +237,9 @@
 			);
 			mainGroup = 8F9DE0302EE9165000F35415;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 8F9DE03A2EE9165000F35415 /* Products */;
 			projectDirPath = "";
@@ -646,6 +654,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sunimp/HTTPMediaCache.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.3;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */;
+			productName = HTTPMediaCache;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 8F9DE0312EE9165000F35415 /* Project object */;
 }

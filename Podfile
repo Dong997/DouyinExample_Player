@@ -3,7 +3,6 @@ platform :ios, '13.0'
 use_frameworks!
 
 target 'DouyinVideoExample' do
-  pod 'KTVHTTPCache', '~> 3.0.0'
   pod 'SnapKit'
   pod 'NVActivityIndicatorView'
   pod 'Kingfisher'

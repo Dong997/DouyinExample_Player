@@ -106,10 +106,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
 
         #if DEBUG
         if Self.shouldClearVideoCacheOnLaunch {
-            videoCache.clearAllCache()
+            Task { await self.videoCache.clearAllCache() }
         }
         #endif
-        videoCache.start()
+        Task { await self.videoCache.start() }
 
         navigationController?.interactivePopGestureRecognizer?.delegate = self
         navigationController?.interactivePopGestureRecognizer?.isEnabled = true

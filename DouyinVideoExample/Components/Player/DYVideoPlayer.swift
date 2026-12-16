@@ -633,7 +633,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     
     /// 为具体的 PlayerItem 添加监听 (status, loadedTimeRanges, DidPlayToEndTime)
     /// 添加观察者后立即检查 status 是否已就绪：
-    /// 当 AVPlayerItem 通过 KTVHTTPCache 代理加载时，asset 数据已在本地，
+    /// 当 AVPlayerItem 通过 HTTPMediaCache 代理加载时，asset 数据已在本地，
     /// item.status 可能在 addPlayerItemObservers 调用前就已变为 .readyToPlay，
     /// 此时 KVO (.new) 不会触发，导致 handleStatusChange 永远不被调用、播放器无法自动播放
     private func addPlayerItemObservers(for item: AVPlayerItem?) {

@@ -1,5 +1,5 @@
 import Foundation
-import KTVHTTPCache
+import HTTPMediaCache
 import os.log
 
 /// 视频缓存管理器的预加载回调协议
@@ -41,21 +41,50 @@ public extension Notification.Name {
     static let videoCacheManagerPreloadFailed = Notification.Name("VideoCacheManagerPreloadFailed")
 }
 
-/// 视频缓存管理器 - 基于 KTVHTTPCache 封装
+/// 视频缓存管理器 - 基于 HTTPMediaCache 封装
 /// 负责视频资源的缓存、预加载、代理 URL 生成等
 ///
+/// 与 KTVHTTPCache 的对应关系：
+/// - `proxyIsRunning` / `proxyStart` → `HTTPMediaCache.isRunning` / `HTTPMediaCache.start(port:)`
+/// - `proxyURL(withOriginalURL:)` → `HTTPMediaCache.proxyURL(for:)`（同步场景用同库的 `ProxyURLCodec`）
+/// - `cacheTotalCacheLength` / `cacheDelete*` / `cacheCompleteFileURL` / `cacheCacheItem` → `totalCacheLength` / `deleteCache(s)` / `completeFileURL` / `cacheItem`
+/// - `KTVHCDataLoader` + `KTVHCDataLoaderDelegate` → `PreloadTask`（`progress` 异步序列 + `waitForCompletion()` + `cancel()`）
+/// - `downloadSet*` 系列 → `setDownload*` 系列
+///
 /// 线程安全策略：
-/// 所有可变状态（黑名单、预加载 loader）均通过 @MainActor 保护，
+/// 所有可变状态（黑名单、预加载任务）均通过 @MainActor 保护，
 /// 移除了原有的 stateQueue，避免 sync 调用可能导致的死锁风险。
-/// KTVHCDataLoaderDelegate 回调可能来自后台线程，统一 dispatch 到主线程处理。
+/// HTTPMediaCache 的预加载进度回调可能来自后台线程，统一回到主线程处理。
 @MainActor
 public class VideoCacheManager: NSObject {
 
     /// 全局单例访问入口
     public static let shared = VideoCacheManager()
 
-    /// 当前正在预加载的 loader 列表，key 为 URL 字符串
-    private var preloadLoaders: [String: KTVHCDataLoader] = [:]
+    /// 本地代理监听端口
+    ///
+    /// 代理 URL 需要在同步接口里生成（与 KTVHTTPCache 时期一致），
+    /// 因此这里使用固定端口而不是由系统分配：`ProxyURLCodec` 用同一个端口即可同步拼出代理 URL。
+    /// 端口被占用导致启动失败时，全链路降级为原始 URL 直连。
+    private static let proxyPort: UInt16 = 8429
+
+    /// 预加载任务状态，key 为 URL 字符串
+    private enum PreloadState {
+        /// 已提交但尚未拿到 PreloadTask 句柄
+        case starting
+        /// 已开始执行，持有可取消的句柄
+        case running(PreloadTask)
+    }
+
+    private var preloads: [String: PreloadState] = [:]
+
+    /// 代理 URL 编解码器，端口固定为 `proxyPort`
+    private let proxyURLCodec = ProxyURLCodec(port: VideoCacheManager.proxyPort)
+
+    /// 代理是否已成功启动（`getProxyURL` 为同步接口，需要同步可读的状态）
+    private var isProxyRunning = false
+    /// 进行中的代理启动任务，避免并发重复启动
+    private var proxyStartTask: Task<Void, Never>?
 
     /// 手动加入的黑名单 URL 集合（业务层通过 addToBlacklist 管理）
     private var manualBlacklistedURLs: Set<URL> = []
@@ -74,7 +103,7 @@ public class VideoCacheManager: NSObject {
 
     private override init() {
         super.init()
-        setupConfiguration()
+        bootstrap()
     }
 
     // MARK: - Blacklist Management
@@ -112,11 +141,24 @@ public class VideoCacheManager: NSObject {
 
     // MARK: - Configuration
 
-    /// 初始化配置
-    private func setupConfiguration() {
-        KTVHTTPCache.cacheSetMaxCacheLength(500 * 1024 * 1024)
-        KTVHTTPCache.downloadSetTimeoutInterval(30)
+    /// 应用配置并启动代理
+    /// HTTPMediaCache 的配置与启动接口均为 async，这里在单例初始化后异步完成，
+    /// 保证首次播放前代理已经就绪。
+    private func bootstrap() {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.applyConfiguration()
+            _ = await self.start()
+        }
+    }
 
+    /// 初始化配置
+    private func applyConfiguration() async {
+        await HTTPMediaCache.setMaxCacheLength(500 * 1024 * 1024)
+        await HTTPMediaCache.setDownloadTimeoutInterval(30)
+
+        // 与 KTVHTTPCache 时期保持一致的白名单内容类型。
+        // HTTPMediaCache 使用包含匹配（case-insensitive substring），与 KTVHTTPCache 的 containsString 语义一致。
         let contentTypes = [
             "video/mp4",
             "video/mpeg",
@@ -130,28 +172,42 @@ public class VideoCacheManager: NSObject {
             "binary/octet-stream",
             "application/x-www-form-urlencoded"
         ]
-        KTVHTTPCache.downloadSetAcceptableContentTypes(contentTypes)
+        await HTTPMediaCache.setDownloadAcceptableContentTypes(contentTypes)
 
-        KTVHTTPCache.downloadSetUnacceptableContentTypeDisposer { url, contentType in
-            AppLog.cache.warning("Unacceptable Content-Type: \(contentType ?? "nil") for URL: \(url?.lastPathComponent ?? "nil")")
+        // 返回 true 表示「继续加载」，与 KTVHTTPCache 的 unacceptableContentTypeDisposer 语义一致
+        await HTTPMediaCache.setDownloadUnacceptableContentTypeDisposer { url, contentType in
+            AppLog.cache.warning("Unacceptable Content-Type: \(contentType) for URL: \(url.lastPathComponent)")
             return true
         }
     }
 
     /// 启动本地代理服务
     @discardableResult
-    public func start() -> Bool {
-        if KTVHTTPCache.proxyIsRunning() {
+    public func start() async -> Bool {
+        if await HTTPMediaCache.isRunning {
+            isProxyRunning = true
             return true
         }
 
         do {
-            try KTVHTTPCache.proxyStart()
-            AppLog.cache.info("Proxy started successfully")
+            try await HTTPMediaCache.start(port: Self.proxyPort)
+            isProxyRunning = true
+            AppLog.cache.info("Proxy started successfully on port \(Self.proxyPort)")
             return true
         } catch {
+            isProxyRunning = false
             AppLog.cache.error("Proxy start failed: \(error)")
             return false
+        }
+    }
+
+    /// 同步入口的补齐启动：代理未就绪时异步拉起，本次调用降级为原始 URL
+    private func startIfNeeded() {
+        guard !isProxyRunning, proxyStartTask == nil else { return }
+        proxyStartTask = Task { [weak self] in
+            guard let self else { return }
+            _ = await self.start()
+            self.proxyStartTask = nil
         }
     }
 
@@ -166,57 +222,82 @@ public class VideoCacheManager: NSObject {
             return originalURL
         }
 
-        if !start() {
+        guard isProxyRunning else {
+            startIfNeeded()
             AppLog.cache.warning("Proxy unavailable, using original URL: \(originalURL.lastPathComponent)")
             return originalURL
         }
 
-        guard let proxyURL = KTVHTTPCache.proxyURL(withOriginalURL: originalURL) else {
-            AppLog.cache.warning("Proxy URL generation failed, using original URL: \(originalURL.lastPathComponent)")
+        do {
+            let proxyURL = try proxyURLCodec.proxyURL(for: originalURL, bindToLocalhost: true)
+            AppLog.cache.info("Proxy URL resolved original=\(originalURL.absoluteString), proxy=\(proxyURL.absoluteString)")
+            return proxyURL
+        } catch {
+            AppLog.cache.warning("Proxy URL generation failed, using original URL: \(originalURL.lastPathComponent), error: \(error)")
             return originalURL
         }
-
-        AppLog.cache.info("Proxy URL resolved original=\(originalURL.absoluteString), proxy=\(proxyURL.absoluteString)")
-        return proxyURL
     }
 
     // MARK: - Cache Management
 
     /// 获取当前缓存总大小 (字节)
-    public func calculateCacheSize() -> Int64 {
-        return KTVHTTPCache.cacheTotalCacheLength()
+    public func calculateCacheSize() async -> Int64 {
+        do {
+            return try await HTTPMediaCache.totalCacheLength()
+        } catch {
+            AppLog.cache.error("Read total cache length failed: \(error)")
+            return 0
+        }
     }
 
     /// 清除所有缓存
-    public func clearAllCache() {
+    public func clearAllCache() async {
         cancelAllPreloads()
-        KTVHTTPCache.cacheDeleteAllCaches()
-        AppLog.cache.info("All caches deleted")
+        do {
+            try await HTTPMediaCache.deleteAllCaches()
+            AppLog.cache.info("All caches deleted")
+        } catch {
+            AppLog.cache.error("Delete all caches failed: \(error)")
+        }
     }
 
     /// 删除指定 URL 的缓存
-    public func clearCache(for url: URL) {
-        KTVHTTPCache.cacheDelete(with: url)
+    public func clearCache(for url: URL) async {
+        do {
+            try await HTTPMediaCache.deleteCache(for: url)
+        } catch {
+            AppLog.cache.error("Delete cache failed: \(url.lastPathComponent), error: \(error)")
+        }
     }
 
     // MARK: - Cache Status
 
     /// 判断是否已完全缓存
-    public func isFullyCached(for url: URL) -> Bool {
-        return KTVHTTPCache.cacheCompleteFileURL(with: url) != nil
+    public func isFullyCached(for url: URL) async -> Bool {
+        return await getCacheFileURL(for: url) != nil
     }
 
     /// 获取缓存的本地文件路径 (仅当完全缓存时可用)
-    public func getCacheFileURL(for url: URL) -> URL? {
-        return KTVHTTPCache.cacheCompleteFileURL(with: url)
+    public func getCacheFileURL(for url: URL) async -> URL? {
+        do {
+            return try await HTTPMediaCache.completeFileURL(for: url)
+        } catch {
+            AppLog.cache.error("Read complete file URL failed: \(url.lastPathComponent), error: \(error)")
+            return nil
+        }
     }
 
     /// 获取缓存状态 (已缓存大小, 总大小)
-    public func getCacheState(for url: URL) -> (cached: Int64, total: Int64) {
-        guard let item = KTVHTTPCache.cacheCacheItem(with: url) else {
+    public func getCacheState(for url: URL) async -> (cached: Int64, total: Int64) {
+        do {
+            guard let item = try await HTTPMediaCache.cacheItem(for: url) else {
+                return (0, 0)
+            }
+            return (item.cachedLength, item.totalLength)
+        } catch {
+            AppLog.cache.error("Read cache item failed: \(url.lastPathComponent), error: \(error)")
             return (0, 0)
         }
-        return (item.cacheLength, item.totalLength)
     }
 
     /// 判断是否已缓存足够的预加载数据
@@ -224,9 +305,9 @@ public class VideoCacheManager: NSObject {
     ///   - url: 视频 URL
     ///   - length: 期望已缓存的最小字节数
     /// - Returns: 是否已满足预加载字节要求
-    public func hasCachedData(for url: URL, minimumLength length: Int) -> Bool {
+    public func hasCachedData(for url: URL, minimumLength length: Int) async -> Bool {
         guard length > 0 else { return true }
-        let cacheState = getCacheState(for: url)
+        let cacheState = await getCacheState(for: url)
         return cacheState.cached >= Int64(length)
     }
 
@@ -242,74 +323,79 @@ public class VideoCacheManager: NSObject {
             return false
         }
 
-        guard start() else {
+        guard isProxyRunning else {
+            startIfNeeded()
             AppLog.cache.warning("Proxy unavailable, skip preloading: \(url.lastPathComponent)")
             return false
         }
 
         let urlString = url.absoluteString
-        guard preloadLoaders[urlString] == nil else {
-            AppLog.cache.debug("Preload already running: \(url.lastPathComponent), loaders=\(self.preloadLoaders.count)")
+        guard preloads[urlString] == nil else {
+            AppLog.cache.debug("Preload already running: \(url.lastPathComponent), loaders=\(self.preloads.count)")
             return true
         }
 
-        let rangeHeader = "bytes=0-\(length - 1)"
-        let headers = ["Range": rangeHeader]
-        let request = KTVHCDataRequest(url: url, headers: headers)
-
-        guard let loader = KTVHTTPCache.cacheLoader(with: request) else {
-            AppLog.cache.warning("Preload loader creation failed: \(url.lastPathComponent)")
-            return false
-        }
-        loader.delegate = self
-        loader.prepare()
-        preloadLoaders[urlString] = loader
-        AppLog.cache.info("Start preloading: \(url.lastPathComponent), range=\(rangeHeader), activeLoaders=\(self.preloadLoaders.count)")
+        startPreload(for: url, length: length)
+        AppLog.cache.info("Start preloading: \(url.lastPathComponent), range=bytes=0-\(length - 1), activeLoaders=\(self.preloads.count)")
         return true
     }
 
-    /// 取消预加载
-    public func cancelPreload(for url: URL) {
+    /// 发起字节级预加载
+    ///
+    /// 对应 KTVHTTPCache 时期 `KTVHCDataRequest(headers: ["Range": "bytes=0-(length-1)"])` + `KTVHCDataLoader` 的组合：
+    /// HTTPMediaCache 用 `PreloadOptions.fileLimit = .byteCount` 表达同样的「前缀字节窗口」，
+    /// 用 `PreloadTask.progress` 承接进度回调，用 `waitForCompletion()` 承接完成/失败回调。
+    private func startPreload(for url: URL, length: Int) {
         let urlString = url.absoluteString
-        if let loader = preloadLoaders.removeValue(forKey: urlString) {
-            loader.close()
-            AppLog.cache.debug("Cancel preloading: \(url.lastPathComponent)")
+        preloads[urlString] = .starting
+
+        // 默认 Range 为 bytes=0-，实际窗口由 fileLimit 控制
+        let request = CacheRequest(url: url)
+        let options = PreloadOptions(
+            hlsLimit: .byteCount(Int64(length)),
+            fileLimit: .byteCount(Int64(length))
+        )
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let task = try await HTTPMediaCache.preload(request, options: options)
+                guard self.preloads[urlString] != nil else {
+                    // 提交过程中已被取消
+                    task.cancel()
+                    return
+                }
+                self.preloads[urlString] = .running(task)
+                self.observeProgress(of: task, for: url)
+                try await task.waitForCompletion()
+                self.finishPreload(for: url, error: nil)
+            } catch is CancellationError {
+                _ = self.preloads.removeValue(forKey: urlString)
+                AppLog.cache.debug("Preload cancelled: \(url.lastPathComponent)")
+            } catch {
+                self.finishPreload(for: url, error: error)
+            }
         }
     }
 
-    /// 取消所有预加载
-    public func cancelAllPreloads() {
-        for loader in preloadLoaders.values {
-            loader.close()
-        }
-        if !preloadLoaders.isEmpty {
-            AppLog.cache.info("Cancel all preloads: count=\(self.preloadLoaders.count)")
-        }
-        preloadLoaders.removeAll()
-    }
-}
-
-// MARK: - KTVHCDataLoaderDelegate
-
-/// KTVHCDataLoaderDelegate 回调可能来自后台线程，
-/// 统一通过 MainActor.run 调度到主线程处理可变状态
-extension VideoCacheManager: KTVHCDataLoaderDelegate {
-    public func ktv_loaderDidFinish(_ loader: KTVHCDataLoader) {
-        guard let url = loader.request.url else { return }
-        Task { @MainActor in
-            AppLog.cache.info("Preload finished: \(url.lastPathComponent)")
-            preloadLoaders.removeValue(forKey: url.absoluteString)
-            delegate?.videoCacheManager(self, didFinishPreloadFor: url)
-            let userInfo: [AnyHashable: Any] = ["url": url]
-            NotificationCenter.default.post(name: .videoCacheManagerPreloadFinished, object: self, userInfo: userInfo)
+    /// 消费预加载进度流（对应 KTVHCDataLoaderDelegate 的 didChangeProgress）
+    private func observeProgress(of task: PreloadTask, for url: URL) {
+        Task { [weak self] in
+            for await progress in task.progress {
+                guard let self else { return }
+                self.delegate?.videoCacheManager(self, didUpdatePreloadProgress: progress, for: url)
+                let userInfo: [AnyHashable: Any] = ["url": url, "progress": progress]
+                NotificationCenter.default.post(name: .videoCacheManagerPreloadProgress, object: self, userInfo: userInfo)
+            }
         }
     }
 
-    public func ktv_loader(_ loader: KTVHCDataLoader, didFailWithError error: Error) {
-        guard let url = loader.request.url else { return }
-        Task { @MainActor in
+    /// 预加载结束（成功或失败）的统一收尾
+    private func finishPreload(for url: URL, error: Error?) {
+        _ = preloads.removeValue(forKey: url.absoluteString)
+
+        if let error {
             AppLog.cache.error("Preload failed: \(url.lastPathComponent), error: \(error.localizedDescription)")
-            preloadLoaders.removeValue(forKey: url.absoluteString)
             if isAutoBlacklistEnabled {
                 autoBlacklistedURLs.insert(url)
                 autoBlacklistTimestamps[url] = Date()
@@ -317,15 +403,35 @@ extension VideoCacheManager: KTVHCDataLoaderDelegate {
             delegate?.videoCacheManager(self, didFailPreloadFor: url, error: error)
             let userInfo: [AnyHashable: Any] = ["url": url, "error": error]
             NotificationCenter.default.post(name: .videoCacheManagerPreloadFailed, object: self, userInfo: userInfo)
+        } else {
+            AppLog.cache.info("Preload finished: \(url.lastPathComponent)")
+            delegate?.videoCacheManager(self, didFinishPreloadFor: url)
+            let userInfo: [AnyHashable: Any] = ["url": url]
+            NotificationCenter.default.post(name: .videoCacheManagerPreloadFinished, object: self, userInfo: userInfo)
         }
     }
 
-    public func ktv_loader(_ loader: KTVHCDataLoader, didChangeProgress progress: Double) {
-        guard let url = loader.request.url else { return }
-        Task { @MainActor in
-            delegate?.videoCacheManager(self, didUpdatePreloadProgress: progress, for: url)
-            let userInfo: [AnyHashable: Any] = ["url": url, "progress": progress]
-            NotificationCenter.default.post(name: .videoCacheManagerPreloadProgress, object: self, userInfo: userInfo)
+    /// 取消预加载
+    public func cancelPreload(for url: URL) {
+        let urlString = url.absoluteString
+        guard let state = preloads.removeValue(forKey: urlString) else { return }
+        if case let .running(task) = state {
+            task.cancel()
         }
+        AppLog.cache.debug("Cancel preloading: \(url.lastPathComponent)")
+    }
+
+    /// 取消所有预加载
+    public func cancelAllPreloads() {
+        let count = preloads.count
+        for state in preloads.values {
+            if case let .running(task) = state {
+                task.cancel()
+            }
+        }
+        if count > 0 {
+            AppLog.cache.info("Cancel all preloads: count=\(count)")
+        }
+        preloads.removeAll()
     }
 }

@@ -2,7 +2,7 @@
 
 `DouyinVideoExample` 是一个基于 Swift + UIKit 的仿抖音短视频播放示例项目，重点演示垂直分页视频流、AVPlayer 播放器封装、视频缓存预加载、播放器复用、全屏播放与页面间播放状态迁移等能力。
 
-项目采用 MVVM + Coordinator 组织业务和导航，UI 主要使用 SnapKit 纯代码布局，播放链路基于 AVFoundation，并通过 KTVHTTPCache、Kingfisher 等组件补齐视频缓存和封面加载能力。
+项目采用 MVVM + Coordinator 组织业务和导航，UI 主要使用 SnapKit 纯代码布局，播放链路基于 AVFoundation，并通过 HTTPMediaCache、Kingfisher 等组件补齐视频缓存和封面加载能力。
 
 ## 功能描述
 
@@ -31,7 +31,7 @@
 
 ### 缓存与预加载
 
-- `VideoCacheManager` 基于 `KTVHTTPCache` 封装本地代理服务，播放时将原始视频地址转换为代理 URL，实现边下边播和磁盘缓存。
+- `VideoCacheManager` 基于 `HTTPMediaCache`（Swift Package）封装本地代理服务，播放时将原始视频地址转换为代理 URL，实现边下边播和磁盘缓存。
 - 支持计算缓存大小、清理全部缓存、清理指定 URL 缓存、查询缓存状态和判断资源是否完整缓存。
 - 默认限制视频缓存上限为 500 MB，并设置下载超时和可接受的媒体 Content-Type。
 - `VideoPreloadManager` 根据当前播放索引计算前后预加载窗口，默认预加载前后各 1 条视频。
@@ -74,15 +74,15 @@
 - AVFoundation
 - Combine
 - SnapKit
-- KTVHTTPCache
+- HTTPMediaCache（Swift Package）
 - Kingfisher
 - NVActivityIndicatorView
-- CocoaPods
+- CocoaPods（SnapKit / Kingfisher / NVActivityIndicatorView）
 
 ## 环境要求
 
-- iOS 13.0+
-- Xcode 12.0+
+- iOS 15.0+（HTTPMediaCache 要求 iOS 15+）
+- Xcode 15.3+
 - CocoaPods
 
 ## 安装与运行
@@ -94,7 +94,7 @@
    cd DouyinVideoExample
    ```
 
-2. 安装依赖：
+2. 安装 CocoaPods 依赖（HTTPMediaCache 由 Xcode 通过 Swift Package Manager 自动拉取）：
 
    ```bash
    pod install
@@ -160,7 +160,7 @@ DouyinVideoExample/
 
 ### `VideoCacheManager`
 
-视频缓存服务，启动 KTVHTTPCache 本地代理，提供代理 URL、预加载、缓存查询、缓存清理、黑名单和预加载通知能力。
+视频缓存服务，启动 HTTPMediaCache 本地代理，提供代理 URL、预加载、缓存查询、缓存清理、黑名单和预加载通知能力。
 
 ### `VideoPreloadManager`
 
@@ -188,7 +188,7 @@ HomeViewController
 HomeViewModel.updatePreloadStrategy(...)
     -> VideoPreloadManager.updateStrategy(...)
         -> VideoCacheManager.preload(url:length:)
-            -> KTVHTTPCache Range Loader
+            -> HTTPMediaCache PreloadTask（字节级 Range 预加载）
 ```
 
 ## 示例数据
@@ -214,7 +214,7 @@ HomeViewModel.updatePreloadStrategy(...)
 ## 依赖说明
 
 - [SnapKit](https://github.com/SnapKit/SnapKit)：Swift 自动布局 DSL。
-- [KTVHTTPCache](https://github.com/ChangbaDev/KTVHTTPCache)：媒体代理缓存与 Range 预加载。
+- [HTTPMediaCache](https://github.com/sunimp/HTTPMediaCache)：Swift Package 实现的媒体代理缓存与 Range 预加载（替代原 KTVHTTPCache）。
 - [Kingfisher](https://github.com/onevcat/Kingfisher)：封面图片下载与缓存。
 - [NVActivityIndicatorView](https://github.com/ninjaprox/NVActivityIndicatorView)：加载动画组件。
 

@@ -1,0 +1,1012 @@
+diff --git a/DouyinVideoExample.xcodeproj/project.pbxproj b/DouyinVideoExample.xcodeproj/project.pbxproj
+index b773390..3837b9a 100644
+--- a/DouyinVideoExample.xcodeproj/project.pbxproj
++++ b/DouyinVideoExample.xcodeproj/project.pbxproj
+@@ -7,6 +7,7 @@
+ 	objects = {
+ 
+ /* Begin PBXBuildFile section */
++		A11C0DE9F1D2A3B4C5D60001 /* HTTPMediaCache in Frameworks */ = {isa = PBXBuildFile; productRef = A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */; };
+ 		B69B01421FC962DD08D7911B /* Pods_DouyinVideoExample.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F7EEDCDB1CCE50EA7D574BF0 /* Pods_DouyinVideoExample.framework */; };
+ /* End PBXBuildFile section */
+ 
+@@ -72,6 +73,7 @@
+ 			isa = PBXFrameworksBuildPhase;
+ 			buildActionMask = 2147483647;
+ 			files = (
++				A11C0DE9F1D2A3B4C5D60001 /* HTTPMediaCache in Frameworks */,
+ 				B69B01421FC962DD08D7911B /* Pods_DouyinVideoExample.framework in Frameworks */,
+ 			);
+ 			runOnlyForDeploymentPostprocessing = 0;
+@@ -153,6 +155,9 @@
+ 				8F9DE03B2EE9165000F35415 /* DouyinVideoExample */,
+ 			);
+ 			name = DouyinVideoExample;
++			packageProductDependencies = (
++				A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */,
++			);
+ 			productName = DouyinVideoExample;
+ 			productReference = 8F9DE0392EE9165000F35415 /* DouyinVideoExample.app */;
+ 			productType = "com.apple.product-type.application";
+@@ -232,6 +237,9 @@
+ 			);
+ 			mainGroup = 8F9DE0302EE9165000F35415;
+ 			minimizedProjectReferenceProxies = 1;
++			packageReferences = (
++				A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */,
++			);
+ 			preferredProjectObjectVersion = 77;
+ 			productRefGroup = 8F9DE03A2EE9165000F35415 /* Products */;
+ 			projectDirPath = "";
+@@ -646,6 +654,25 @@
+ 			defaultConfigurationName = Release;
+ 		};
+ /* End XCConfigurationList section */
++
++/* Begin XCRemoteSwiftPackageReference section */
++		A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */ = {
++			isa = XCRemoteSwiftPackageReference;
++			repositoryURL = "https://github.com/sunimp/HTTPMediaCache.git";
++			requirement = {
++				kind = upToNextMajorVersion;
++				minimumVersion = 1.0.3;
++			};
++		};
++/* End XCRemoteSwiftPackageReference section */
++
++/* Begin XCSwiftPackageProductDependency section */
++		A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */ = {
++			isa = XCSwiftPackageProductDependency;
++			package = A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */;
++			productName = HTTPMediaCache;
++		};
++/* End XCSwiftPackageProductDependency section */
+ 	};
+ 	rootObject = 8F9DE0312EE9165000F35415 /* Project object */;
+ }
+diff --git a/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift b/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
+index ed6b5bb..4bb8d46 100644
+--- a/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
++++ b/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
+@@ -1,5 +1,5 @@
+ import Foundation
+-import KTVHTTPCache
++import HTTPMediaCache
+ import os.log
+ 
+ /// 视频缓存管理器的预加载回调协议
+@@ -41,21 +41,50 @@ public extension Notification.Name {
+     static let videoCacheManagerPreloadFailed = Notification.Name("VideoCacheManagerPreloadFailed")
+ }
+ 
+-/// 视频缓存管理器 - 基于 KTVHTTPCache 封装
++/// 视频缓存管理器 - 基于 HTTPMediaCache 封装
+ /// 负责视频资源的缓存、预加载、代理 URL 生成等
+ ///
++/// 与 KTVHTTPCache 的对应关系：
++/// - `proxyIsRunning` / `proxyStart` → `HTTPMediaCache.isRunning` / `HTTPMediaCache.start(port:)`
++/// - `proxyURL(withOriginalURL:)` → `HTTPMediaCache.proxyURL(for:)`（同步场景用同库的 `ProxyURLCodec`）
++/// - `cacheTotalCacheLength` / `cacheDelete*` / `cacheCompleteFileURL` / `cacheCacheItem` → `totalCacheLength` / `deleteCache(s)` / `completeFileURL` / `cacheItem`
++/// - `KTVHCDataLoader` + `KTVHCDataLoaderDelegate` → `PreloadTask`（`progress` 异步序列 + `waitForCompletion()` + `cancel()`）
++/// - `downloadSet*` 系列 → `setDownload*` 系列
++///
+ /// 线程安全策略：
+-/// 所有可变状态（黑名单、预加载 loader）均通过 @MainActor 保护，
++/// 所有可变状态（黑名单、预加载任务）均通过 @MainActor 保护，
+ /// 移除了原有的 stateQueue，避免 sync 调用可能导致的死锁风险。
+-/// KTVHCDataLoaderDelegate 回调可能来自后台线程，统一 dispatch 到主线程处理。
++/// HTTPMediaCache 的预加载进度回调可能来自后台线程，统一回到主线程处理。
+ @MainActor
+ public class VideoCacheManager: NSObject {
+ 
+     /// 全局单例访问入口
+     public static let shared = VideoCacheManager()
+ 
+-    /// 当前正在预加载的 loader 列表，key 为 URL 字符串
+-    private var preloadLoaders: [String: KTVHCDataLoader] = [:]
++    /// 本地代理监听端口
++    ///
++    /// 代理 URL 需要在同步接口里生成（与 KTVHTTPCache 时期一致），
++    /// 因此这里使用固定端口而不是由系统分配：`ProxyURLCodec` 用同一个端口即可同步拼出代理 URL。
++    /// 端口被占用导致启动失败时，全链路降级为原始 URL 直连。
++    private static let proxyPort: UInt16 = 8429
++
++    /// 预加载任务状态，key 为 URL 字符串
++    private enum PreloadState {
++        /// 已提交但尚未拿到 PreloadTask 句柄
++        case starting
++        /// 已开始执行，持有可取消的句柄
++        case running(PreloadTask)
++    }
++
++    private var preloads: [String: PreloadState] = [:]
++
++    /// 代理 URL 编解码器，端口固定为 `proxyPort`
++    private let proxyURLCodec = ProxyURLCodec(port: VideoCacheManager.proxyPort)
++
++    /// 代理是否已成功启动（`getProxyURL` 为同步接口，需要同步可读的状态）
++    private var isProxyRunning = false
++    /// 进行中的代理启动任务，避免并发重复启动
++    private var proxyStartTask: Task<Void, Never>?
+ 
+     /// 手动加入的黑名单 URL 集合（业务层通过 addToBlacklist 管理）
+     private var manualBlacklistedURLs: Set<URL> = []
+@@ -74,7 +103,7 @@ public class VideoCacheManager: NSObject {
+ 
+     private override init() {
+         super.init()
+-        setupConfiguration()
++        bootstrap()
+     }
+ 
+     // MARK: - Blacklist Management
+@@ -112,11 +141,24 @@ public class VideoCacheManager: NSObject {
+ 
+     // MARK: - Configuration
+ 
++    /// 应用配置并启动代理
++    /// HTTPMediaCache 的配置与启动接口均为 async，这里在单例初始化后异步完成，
++    /// 保证首次播放前代理已经就绪。
++    private func bootstrap() {
++        Task { [weak self] in
++            guard let self else { return }
++            await self.applyConfiguration()
++            _ = await self.start()
++        }
++    }
++
+     /// 初始化配置
+-    private func setupConfiguration() {
+-        KTVHTTPCache.cacheSetMaxCacheLength(500 * 1024 * 1024)
+-        KTVHTTPCache.downloadSetTimeoutInterval(30)
++    private func applyConfiguration() async {
++        await HTTPMediaCache.setMaxCacheLength(500 * 1024 * 1024)
++        await HTTPMediaCache.setDownloadTimeoutInterval(30)
+ 
++        // 与 KTVHTTPCache 时期保持一致的白名单内容类型。
++        // HTTPMediaCache 使用包含匹配（case-insensitive substring），与 KTVHTTPCache 的 containsString 语义一致。
+         let contentTypes = [
+             "video/mp4",
+             "video/mpeg",
+@@ -130,31 +172,45 @@ public class VideoCacheManager: NSObject {
+             "binary/octet-stream",
+             "application/x-www-form-urlencoded"
+         ]
+-        KTVHTTPCache.downloadSetAcceptableContentTypes(contentTypes)
++        await HTTPMediaCache.setDownloadAcceptableContentTypes(contentTypes)
+ 
+-        KTVHTTPCache.downloadSetUnacceptableContentTypeDisposer { url, contentType in
+-            AppLog.cache.warning("Unacceptable Content-Type: \(contentType ?? "nil") for URL: \(url?.lastPathComponent ?? "nil")")
++        // 返回 true 表示「继续加载」，与 KTVHTTPCache 的 unacceptableContentTypeDisposer 语义一致
++        await HTTPMediaCache.setDownloadUnacceptableContentTypeDisposer { url, contentType in
++            AppLog.cache.warning("Unacceptable Content-Type: \(contentType) for URL: \(url.lastPathComponent)")
+             return true
+         }
+     }
+ 
+     /// 启动本地代理服务
+     @discardableResult
+-    public func start() -> Bool {
+-        if KTVHTTPCache.proxyIsRunning() {
++    public func start() async -> Bool {
++        if await HTTPMediaCache.isRunning {
++            isProxyRunning = true
+             return true
+         }
+ 
+         do {
+-            try KTVHTTPCache.proxyStart()
+-            AppLog.cache.info("Proxy started successfully")
++            try await HTTPMediaCache.start(port: Self.proxyPort)
++            isProxyRunning = true
++            AppLog.cache.info("Proxy started successfully on port \(Self.proxyPort)")
+             return true
+         } catch {
++            isProxyRunning = false
+             AppLog.cache.error("Proxy start failed: \(error)")
+             return false
+         }
+     }
+ 
++    /// 同步入口的补齐启动：代理未就绪时异步拉起，本次调用降级为原始 URL
++    private func startIfNeeded() {
++        guard !isProxyRunning, proxyStartTask == nil else { return }
++        proxyStartTask = Task { [weak self] in
++            guard let self else { return }
++            _ = await self.start()
++            self.proxyStartTask = nil
++        }
++    }
++
+     // MARK: - URL Handling
+ 
+     /// 获取代理 URL
+@@ -166,57 +222,82 @@ public class VideoCacheManager: NSObject {
+             return originalURL
+         }
+ 
+-        if !start() {
++        guard isProxyRunning else {
++            startIfNeeded()
+             AppLog.cache.warning("Proxy unavailable, using original URL: \(originalURL.lastPathComponent)")
+             return originalURL
+         }
+ 
+-        guard let proxyURL = KTVHTTPCache.proxyURL(withOriginalURL: originalURL) else {
+-            AppLog.cache.warning("Proxy URL generation failed, using original URL: \(originalURL.lastPathComponent)")
++        do {
++            let proxyURL = try proxyURLCodec.proxyURL(for: originalURL, bindToLocalhost: true)
++            AppLog.cache.info("Proxy URL resolved original=\(originalURL.absoluteString), proxy=\(proxyURL.absoluteString)")
++            return proxyURL
++        } catch {
++            AppLog.cache.warning("Proxy URL generation failed, using original URL: \(originalURL.lastPathComponent), error: \(error)")
+             return originalURL
+         }
+-
+-        AppLog.cache.info("Proxy URL resolved original=\(originalURL.absoluteString), proxy=\(proxyURL.absoluteString)")
+-        return proxyURL
+     }
+ 
+     // MARK: - Cache Management
+ 
+     /// 获取当前缓存总大小 (字节)
+-    public func calculateCacheSize() -> Int64 {
+-        return KTVHTTPCache.cacheTotalCacheLength()
++    public func calculateCacheSize() async -> Int64 {
++        do {
++            return try await HTTPMediaCache.totalCacheLength()
++        } catch {
++            AppLog.cache.error("Read total cache length failed: \(error)")
++            return 0
++        }
+     }
+ 
+     /// 清除所有缓存
+-    public func clearAllCache() {
++    public func clearAllCache() async {
+         cancelAllPreloads()
+-        KTVHTTPCache.cacheDeleteAllCaches()
+-        AppLog.cache.info("All caches deleted")
++        do {
++            try await HTTPMediaCache.deleteAllCaches()
++            AppLog.cache.info("All caches deleted")
++        } catch {
++            AppLog.cache.error("Delete all caches failed: \(error)")
++        }
+     }
+ 
+     /// 删除指定 URL 的缓存
+-    public func clearCache(for url: URL) {
+-        KTVHTTPCache.cacheDelete(with: url)
++    public func clearCache(for url: URL) async {
++        do {
++            try await HTTPMediaCache.deleteCache(for: url)
++        } catch {
++            AppLog.cache.error("Delete cache failed: \(url.lastPathComponent), error: \(error)")
++        }
+     }
+ 
+     // MARK: - Cache Status
+ 
+     /// 判断是否已完全缓存
+-    public func isFullyCached(for url: URL) -> Bool {
+-        return KTVHTTPCache.cacheCompleteFileURL(with: url) != nil
++    public func isFullyCached(for url: URL) async -> Bool {
++        return await getCacheFileURL(for: url) != nil
+     }
+ 
+     /// 获取缓存的本地文件路径 (仅当完全缓存时可用)
+-    public func getCacheFileURL(for url: URL) -> URL? {
+-        return KTVHTTPCache.cacheCompleteFileURL(with: url)
++    public func getCacheFileURL(for url: URL) async -> URL? {
++        do {
++            return try await HTTPMediaCache.completeFileURL(for: url)
++        } catch {
++            AppLog.cache.error("Read complete file URL failed: \(url.lastPathComponent), error: \(error)")
++            return nil
++        }
+     }
+ 
+     /// 获取缓存状态 (已缓存大小, 总大小)
+-    public func getCacheState(for url: URL) -> (cached: Int64, total: Int64) {
+-        guard let item = KTVHTTPCache.cacheCacheItem(with: url) else {
++    public func getCacheState(for url: URL) async -> (cached: Int64, total: Int64) {
++        do {
++            guard let item = try await HTTPMediaCache.cacheItem(for: url) else {
++                return (0, 0)
++            }
++            return (item.cachedLength, item.totalLength)
++        } catch {
++            AppLog.cache.error("Read cache item failed: \(url.lastPathComponent), error: \(error)")
+             return (0, 0)
+         }
+-        return (item.cacheLength, item.totalLength)
+     }
+ 
+     /// 判断是否已缓存足够的预加载数据
+@@ -224,9 +305,9 @@ public class VideoCacheManager: NSObject {
+     ///   - url: 视频 URL
+     ///   - length: 期望已缓存的最小字节数
+     /// - Returns: 是否已满足预加载字节要求
+-    public func hasCachedData(for url: URL, minimumLength length: Int) -> Bool {
++    public func hasCachedData(for url: URL, minimumLength length: Int) async -> Bool {
+         guard length > 0 else { return true }
+-        let cacheState = getCacheState(for: url)
++        let cacheState = await getCacheState(for: url)
+         return cacheState.cached >= Int64(length)
+     }
+ 
+@@ -242,74 +323,79 @@ public class VideoCacheManager: NSObject {
+             return false
+         }
+ 
+-        guard start() else {
++        guard isProxyRunning else {
++            startIfNeeded()
+             AppLog.cache.warning("Proxy unavailable, skip preloading: \(url.lastPathComponent)")
+             return false
+         }
+ 
+         let urlString = url.absoluteString
+-        guard preloadLoaders[urlString] == nil else {
+-            AppLog.cache.debug("Preload already running: \(url.lastPathComponent), loaders=\(self.preloadLoaders.count)")
++        guard preloads[urlString] == nil else {
++            AppLog.cache.debug("Preload already running: \(url.lastPathComponent), loaders=\(self.preloads.count)")
+             return true
+         }
+ 
+-        let rangeHeader = "bytes=0-\(length - 1)"
+-        let headers = ["Range": rangeHeader]
+-        let request = KTVHCDataRequest(url: url, headers: headers)
+-
+-        guard let loader = KTVHTTPCache.cacheLoader(with: request) else {
+-            AppLog.cache.warning("Preload loader creation failed: \(url.lastPathComponent)")
+-            return false
+-        }
+-        loader.delegate = self
+-        loader.prepare()
+-        preloadLoaders[urlString] = loader
+-        AppLog.cache.info("Start preloading: \(url.lastPathComponent), range=\(rangeHeader), activeLoaders=\(self.preloadLoaders.count)")
++        startPreload(for: url, length: length)
++        AppLog.cache.info("Start preloading: \(url.lastPathComponent), range=bytes=0-\(length - 1), activeLoaders=\(self.preloads.count)")
+         return true
+     }
+ 
+-    /// 取消预加载
+-    public func cancelPreload(for url: URL) {
++    /// 发起字节级预加载
++    ///
++    /// 对应 KTVHTTPCache 时期 `KTVHCDataRequest(headers: ["Range": "bytes=0-(length-1)"])` + `KTVHCDataLoader` 的组合：
++    /// HTTPMediaCache 用 `PreloadOptions.fileLimit = .byteCount` 表达同样的「前缀字节窗口」，
++    /// 用 `PreloadTask.progress` 承接进度回调，用 `waitForCompletion()` 承接完成/失败回调。
++    private func startPreload(for url: URL, length: Int) {
+         let urlString = url.absoluteString
+-        if let loader = preloadLoaders.removeValue(forKey: urlString) {
+-            loader.close()
+-            AppLog.cache.debug("Cancel preloading: \(url.lastPathComponent)")
++        preloads[urlString] = .starting
++
++        // 默认 Range 为 bytes=0-，实际窗口由 fileLimit 控制
++        let request = CacheRequest(url: url)
++        let options = PreloadOptions(
++            hlsLimit: .byteCount(Int64(length)),
++            fileLimit: .byteCount(Int64(length))
++        )
++
++        Task { [weak self] in
++            guard let self else { return }
++            do {
++                let task = try await HTTPMediaCache.preload(request, options: options)
++                guard self.preloads[urlString] != nil else {
++                    // 提交过程中已被取消
++                    task.cancel()
++                    return
++                }
++                self.preloads[urlString] = .running(task)
++                self.observeProgress(of: task, for: url)
++                try await task.waitForCompletion()
++                self.finishPreload(for: url, error: nil)
++            } catch is CancellationError {
++                _ = self.preloads.removeValue(forKey: urlString)
++                AppLog.cache.debug("Preload cancelled: \(url.lastPathComponent)")
++            } catch {
++                self.finishPreload(for: url, error: error)
++            }
+         }
+     }
+ 
+-    /// 取消所有预加载
+-    public func cancelAllPreloads() {
+-        for loader in preloadLoaders.values {
+-            loader.close()
+-        }
+-        if !preloadLoaders.isEmpty {
+-            AppLog.cache.info("Cancel all preloads: count=\(self.preloadLoaders.count)")
++    /// 消费预加载进度流（对应 KTVHCDataLoaderDelegate 的 didChangeProgress）
++    private func observeProgress(of task: PreloadTask, for url: URL) {
++        Task { [weak self] in
++            for await progress in task.progress {
++                guard let self else { return }
++                self.delegate?.videoCacheManager(self, didUpdatePreloadProgress: progress, for: url)
++                let userInfo: [AnyHashable: Any] = ["url": url, "progress": progress]
++                NotificationCenter.default.post(name: .videoCacheManagerPreloadProgress, object: self, userInfo: userInfo)
++            }
+         }
+-        preloadLoaders.removeAll()
+     }
+-}
+ 
+-// MARK: - KTVHCDataLoaderDelegate
++    /// 预加载结束（成功或失败）的统一收尾
++    private func finishPreload(for url: URL, error: Error?) {
++        _ = preloads.removeValue(forKey: url.absoluteString)
+ 
+-/// KTVHCDataLoaderDelegate 回调可能来自后台线程，
+-/// 统一通过 MainActor.run 调度到主线程处理可变状态
+-extension VideoCacheManager: KTVHCDataLoaderDelegate {
+-    public func ktv_loaderDidFinish(_ loader: KTVHCDataLoader) {
+-        guard let url = loader.request.url else { return }
+-        Task { @MainActor in
+-            AppLog.cache.info("Preload finished: \(url.lastPathComponent)")
+-            preloadLoaders.removeValue(forKey: url.absoluteString)
+-            delegate?.videoCacheManager(self, didFinishPreloadFor: url)
+-            let userInfo: [AnyHashable: Any] = ["url": url]
+-            NotificationCenter.default.post(name: .videoCacheManagerPreloadFinished, object: self, userInfo: userInfo)
+-        }
+-    }
+-
+-    public func ktv_loader(_ loader: KTVHCDataLoader, didFailWithError error: Error) {
+-        guard let url = loader.request.url else { return }
+-        Task { @MainActor in
++        if let error {
+             AppLog.cache.error("Preload failed: \(url.lastPathComponent), error: \(error.localizedDescription)")
+-            preloadLoaders.removeValue(forKey: url.absoluteString)
+             if isAutoBlacklistEnabled {
+                 autoBlacklistedURLs.insert(url)
+                 autoBlacklistTimestamps[url] = Date()
+@@ -317,15 +403,35 @@ extension VideoCacheManager: KTVHCDataLoaderDelegate {
+             delegate?.videoCacheManager(self, didFailPreloadFor: url, error: error)
+             let userInfo: [AnyHashable: Any] = ["url": url, "error": error]
+             NotificationCenter.default.post(name: .videoCacheManagerPreloadFailed, object: self, userInfo: userInfo)
++        } else {
++            AppLog.cache.info("Preload finished: \(url.lastPathComponent)")
++            delegate?.videoCacheManager(self, didFinishPreloadFor: url)
++            let userInfo: [AnyHashable: Any] = ["url": url]
++            NotificationCenter.default.post(name: .videoCacheManagerPreloadFinished, object: self, userInfo: userInfo)
+         }
+     }
+ 
+-    public func ktv_loader(_ loader: KTVHCDataLoader, didChangeProgress progress: Double) {
+-        guard let url = loader.request.url else { return }
+-        Task { @MainActor in
+-            delegate?.videoCacheManager(self, didUpdatePreloadProgress: progress, for: url)
+-            let userInfo: [AnyHashable: Any] = ["url": url, "progress": progress]
+-            NotificationCenter.default.post(name: .videoCacheManagerPreloadProgress, object: self, userInfo: userInfo)
++    /// 取消预加载
++    public func cancelPreload(for url: URL) {
++        let urlString = url.absoluteString
++        guard let state = preloads.removeValue(forKey: urlString) else { return }
++        if case let .running(task) = state {
++            task.cancel()
++        }
++        AppLog.cache.debug("Cancel preloading: \(url.lastPathComponent)")
++    }
++
++    /// 取消所有预加载
++    public func cancelAllPreloads() {
++        let count = preloads.count
++        for state in preloads.values {
++            if case let .running(task) = state {
++                task.cancel()
++            }
++        }
++        if count > 0 {
++            AppLog.cache.info("Cancel all preloads: count=\(count)")
+         }
++        preloads.removeAll()
+     }
+ }
+diff --git a/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift b/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
+index 9e141c6..6ee4006 100644
+--- a/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
++++ b/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
+@@ -167,12 +167,12 @@ public class VideoPreloadManager {
+         debounceWorkItem = Task { [weak self] in
+             try? await Task.sleep(nanoseconds: self?.debounceIntervalNanos ?? 150_000_000)
+             guard !Task.isCancelled else { return }
+-            self?.performStrategyUpdate(currentURL: currentURL, allURLs: allURLs, currentIndex: currentIndex)
++            await self?.performStrategyUpdate(currentURL: currentURL, allURLs: allURLs, currentIndex: currentIndex)
+         }
+     }
+ 
+     /// 实际执行策略计算（由防抖调度）
+-    private func performStrategyUpdate(currentURL: URL?, allURLs: [URL], currentIndex: Int?) {
++    private func performStrategyUpdate(currentURL: URL?, allURLs: [URL], currentIndex: Int?) async {
+         self.currentAllURLs = allURLs
+         self.pruneCacheReadinessSnapshots(keeping: Set(allURLs))
+ 
+@@ -228,7 +228,7 @@ public class VideoPreloadManager {
+ 
+         let newInWindow = urlSet.subtracting(previousWindow)
+         for url in newInWindow {
+-            if self.isCacheReadyForCurrentPreload(url) {
++            if await self.isCacheReadyForCurrentPreload(url) {
+                 self.totalPreloadHits += 1
+             }
+         }
+@@ -240,7 +240,7 @@ public class VideoPreloadManager {
+         #else
+         AppLog.preload.info("Preload window resolved currentIndex=\(String(describing: resolvedCurrentIndex)), current=\(currentURL?.lastPathComponent ?? "nil"), window=\(self.shortURLList(orderedPreloadURLs)), new=\(self.shortURLList(Array(newInWindow)))")
+         #endif
+-        self.schedulePreloads()
++        await self.schedulePreloads()
+     }
+ 
+     private func resolveCurrentIndex(currentURL: URL?, allURLs: [URL], currentIndex: Int?) -> Int? {
+@@ -271,7 +271,8 @@ public class VideoPreloadManager {
+     }
+ 
+     /// 调度预加载任务：取消越界的，启动窗口内的，遵守并发限制
+-    private func schedulePreloads() {
++    /// 缓存命中判断走 HTTPMediaCache 的异步查询接口，因此本方法为 async
++    private func schedulePreloads() async {
+         let toCancel = runningPreloads.subtracting(preloadingUrls)
+         for url in toCancel {
+             cache.cancelPreload(for: url)
+@@ -283,10 +284,13 @@ public class VideoPreloadManager {
+             #endif
+         }
+ 
+-        let candidates = preloadURLPriorityOrder.filter { url in
+-            preloadingUrls.contains(url) &&
+-            !runningPreloads.contains(url) &&
+-            !isCacheReadyForCurrentPreload(url)
++        var candidates: [URL] = []
++        for url in preloadURLPriorityOrder {
++            guard preloadingUrls.contains(url), !runningPreloads.contains(url) else { continue }
++            if await isCacheReadyForCurrentPreload(url) {
++                continue
++            }
++            candidates.append(url)
+         }
+ 
+         AppLog.preload.debug("Preload schedule candidates=\(self.shortURLList(candidates)), running=\(self.shortURLList(Array(self.runningPreloads))), maxConcurrent=\(self.maxConcurrentPreloads)")
+@@ -321,18 +325,18 @@ public class VideoPreloadManager {
+     }
+ 
+     /// 清理所有磁盘缓存
+-    public func clearDiskCache() {
+-        cache.clearAllCache()
++    public func clearDiskCache() async {
++        await cache.clearAllCache()
+         cacheReadinessSnapshots.removeAll()
+     }
+ 
+     /// 清理指定 URL 的缓存
+-    public func clearCache(for url: URL) {
+-        cache.clearCache(for: url)
++    public func clearCache(for url: URL) async {
++        await cache.clearCache(for: url)
+         cacheReadinessSnapshots.removeValue(forKey: url)
+     }
+ 
+-    private func isCacheReadyForCurrentPreload(_ url: URL) -> Bool {
++    private func isCacheReadyForCurrentPreload(_ url: URL) async -> Bool {
+         let now = Date()
+         if let snapshot = cacheReadinessSnapshots[url],
+            snapshot.requiredLength == preloadSize,
+@@ -340,7 +344,10 @@ public class VideoPreloadManager {
+             return snapshot.isReady
+         }
+ 
+-        let isReady = cache.hasCachedData(for: url, minimumLength: preloadSize) || cache.isFullyCached(for: url)
++        var isReady = await cache.hasCachedData(for: url, minimumLength: preloadSize)
++        if !isReady {
++            isReady = await cache.isFullyCached(for: url)
++        }
+         cacheReadinessSnapshots[url] = CacheReadinessSnapshot(
+             requiredLength: preloadSize,
+             isReady: isReady,
+@@ -379,7 +386,7 @@ public class VideoPreloadManager {
+                 AppLog.preload.info("Preload finished url=\(url.lastPathComponent)")
+                 #endif
+             }
+-            self.schedulePreloads()
++            await self.schedulePreloads()
+             self.checkAndAdjustPreloadSize()
+         }
+     }
+@@ -398,7 +405,7 @@ public class VideoPreloadManager {
+                 AppLog.preload.warning("Preload failed url=\(url.lastPathComponent)")
+                 #endif
+             }
+-            self.schedulePreloads()
++            await self.schedulePreloads()
+             self.checkAndAdjustPreloadSize()
+         }
+     }
+diff --git a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
+index 2f5cb9d..4bbee90 100644
+--- a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
++++ b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
+@@ -633,7 +633,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
+     
+     /// 为具体的 PlayerItem 添加监听 (status, loadedTimeRanges, DidPlayToEndTime)
+     /// 添加观察者后立即检查 status 是否已就绪：
+-    /// 当 AVPlayerItem 通过 KTVHTTPCache 代理加载时，asset 数据已在本地，
++    /// 当 AVPlayerItem 通过 HTTPMediaCache 代理加载时，asset 数据已在本地，
+     /// item.status 可能在 addPlayerItemObservers 调用前就已变为 .readyToPlay，
+     /// 此时 KVO (.new) 不会触发，导致 handleStatusChange 永远不被调用、播放器无法自动播放
+     private func addPlayerItemObservers(for item: AVPlayerItem?) {
+diff --git a/DouyinVideoExample/Controllers/HomeViewController.swift b/DouyinVideoExample/Controllers/HomeViewController.swift
+index c1df17f..b268c24 100644
+--- a/DouyinVideoExample/Controllers/HomeViewController.swift
++++ b/DouyinVideoExample/Controllers/HomeViewController.swift
+@@ -106,10 +106,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+ 
+         #if DEBUG
+         if Self.shouldClearVideoCacheOnLaunch {
+-            videoCache.clearAllCache()
++            Task { await self.videoCache.clearAllCache() }
+         }
+         #endif
+-        videoCache.start()
++        Task { await self.videoCache.start() }
+ 
+         navigationController?.interactivePopGestureRecognizer?.delegate = self
+         navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+diff --git a/Podfile b/Podfile
+index 4a4af38..6973ca5 100644
+--- a/Podfile
++++ b/Podfile
+@@ -3,7 +3,6 @@ platform :ios, '13.0'
+ use_frameworks!
+ 
+ target 'DouyinVideoExample' do
+-  pod 'KTVHTTPCache', '~> 3.0.0'
+   pod 'SnapKit'
+   pod 'NVActivityIndicatorView'
+   pod 'Kingfisher'
+diff --git a/Podfile.lock b/Podfile.lock
+index 38a7daa..1792f48 100644
+--- a/Podfile.lock
++++ b/Podfile.lock
+@@ -1,8 +1,6 @@
+ PODS:
+   - CocoaAsyncSocket (7.6.5)
+   - Kingfisher (8.6.2)
+-  - KTVHTTPCache (3.0.4):
+-    - CocoaAsyncSocket
+   - NVActivityIndicatorView (5.2.0):
+     - NVActivityIndicatorView/Base (= 5.2.0)
+   - NVActivityIndicatorView/Base (5.2.0)
+@@ -10,7 +8,6 @@ PODS:
+ 
+ DEPENDENCIES:
+   - Kingfisher
+-  - KTVHTTPCache (~> 3.0.0)
+   - NVActivityIndicatorView
+   - SnapKit
+ 
+@@ -18,17 +15,15 @@ SPEC REPOS:
+   trunk:
+     - CocoaAsyncSocket
+     - Kingfisher
+-    - KTVHTTPCache
+     - NVActivityIndicatorView
+     - SnapKit
+ 
+ SPEC CHECKSUMS:
+   CocoaAsyncSocket: 065fd1e645c7abab64f7a6a2007a48038fdc6a99
+   Kingfisher: 23d18f54677d973b713e54ce6a8f5eef6e7056ba
+-  KTVHTTPCache: 9e18fcc199609d7e2d5708c9b0184869a3dc993f
+   NVActivityIndicatorView: fe52a6a68664c2df8991d7d9e3d86d8d19453c53
+   SnapKit: d612e99e678a2d3b95bf60b0705ed0a35c03484a
+ 
+-PODFILE CHECKSUM: a28518a606d5ba7e12b3b42bcdeba575df9c90d1
++PODFILE CHECKSUM: 93b548af8f3d2188f4bf7923353a8d76a265d462
+ 
+ COCOAPODS: 1.16.2
+diff --git a/Pods/Manifest.lock b/Pods/Manifest.lock
+index 38a7daa..1792f48 100644
+--- a/Pods/Manifest.lock
++++ b/Pods/Manifest.lock
+@@ -1,8 +1,6 @@
+ PODS:
+   - CocoaAsyncSocket (7.6.5)
+   - Kingfisher (8.6.2)
+-  - KTVHTTPCache (3.0.4):
+-    - CocoaAsyncSocket
+   - NVActivityIndicatorView (5.2.0):
+     - NVActivityIndicatorView/Base (= 5.2.0)
+   - NVActivityIndicatorView/Base (5.2.0)
+@@ -10,7 +8,6 @@ PODS:
+ 
+ DEPENDENCIES:
+   - Kingfisher
+-  - KTVHTTPCache (~> 3.0.0)
+   - NVActivityIndicatorView
+   - SnapKit
+ 
+@@ -18,17 +15,15 @@ SPEC REPOS:
+   trunk:
+     - CocoaAsyncSocket
+     - Kingfisher
+-    - KTVHTTPCache
+     - NVActivityIndicatorView
+     - SnapKit
+ 
+ SPEC CHECKSUMS:
+   CocoaAsyncSocket: 065fd1e645c7abab64f7a6a2007a48038fdc6a99
+   Kingfisher: 23d18f54677d973b713e54ce6a8f5eef6e7056ba
+-  KTVHTTPCache: 9e18fcc199609d7e2d5708c9b0184869a3dc993f
+   NVActivityIndicatorView: fe52a6a68664c2df8991d7d9e3d86d8d19453c53
+   SnapKit: d612e99e678a2d3b95bf60b0705ed0a35c03484a
+ 
+-PODFILE CHECKSUM: a28518a606d5ba7e12b3b42bcdeba575df9c90d1
++PODFILE CHECKSUM: 93b548af8f3d2188f4bf7923353a8d76a265d462
+ 
+ COCOAPODS: 1.16.2
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.markdown b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.markdown
+index b4d005d..1ae40d8 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.markdown	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.markdown	
+@@ -11,31 +11,6 @@ The original TCP version (AsyncSocket) was created by Dustin Voss in January 200
+ Updated and maintained by Deusty LLC and the Apple development community.
+ 
+ 
+-## KTVHTTPCache
+-
+-MIT License
+-
+-Copyright (c) 2017 Single
+-
+-Permission is hereby granted, free of charge, to any person obtaining a copy
+-of this software and associated documentation files (the "Software"), to deal
+-in the Software without restriction, including without limitation the rights
+-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-copies of the Software, and to permit persons to whom the Software is
+-furnished to do so, subject to the following conditions:
+-
+-The above copyright notice and this permission notice shall be included in all
+-copies or substantial portions of the Software.
+-
+-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+-SOFTWARE.
+-
+-
+ ## Kingfisher
+ 
+ The MIT License (MIT)
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.plist b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.plist
+index d09445c..88122f9 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.plist	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-acknowledgements.plist	
+@@ -28,37 +28,6 @@ Updated and maintained by Deusty LLC and the Apple development community.
+ 			<key>Type</key>
+ 			<string>PSGroupSpecifier</string>
+ 		</dict>
+-		<dict>
+-			<key>FooterText</key>
+-			<string>MIT License
+-
+-Copyright (c) 2017 Single
+-
+-Permission is hereby granted, free of charge, to any person obtaining a copy
+-of this software and associated documentation files (the "Software"), to deal
+-in the Software without restriction, including without limitation the rights
+-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-copies of the Software, and to permit persons to whom the Software is
+-furnished to do so, subject to the following conditions:
+-
+-The above copyright notice and this permission notice shall be included in all
+-copies or substantial portions of the Software.
+-
+-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+-SOFTWARE.
+-</string>
+-			<key>License</key>
+-			<string>MIT</string>
+-			<key>Title</key>
+-			<string>KTVHTTPCache</string>
+-			<key>Type</key>
+-			<string>PSGroupSpecifier</string>
+-		</dict>
+ 		<dict>
+ 			<key>FooterText</key>
+ 			<string>The MIT License (MIT)
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-input-files.xcfilelist b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-input-files.xcfilelist
+index 8b81d8e..a9fbfe5 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-input-files.xcfilelist	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-input-files.xcfilelist	
+@@ -1,6 +1,5 @@
+ ${PODS_ROOT}/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks.sh
+ ${BUILT_PRODUCTS_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework
+-${BUILT_PRODUCTS_DIR}/KTVHTTPCache/KTVHTTPCache.framework
+ ${BUILT_PRODUCTS_DIR}/Kingfisher/Kingfisher.framework
+ ${BUILT_PRODUCTS_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework
+ ${BUILT_PRODUCTS_DIR}/SnapKit/SnapKit.framework
+\ No newline at end of file
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-output-files.xcfilelist b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-output-files.xcfilelist
+index d596dad..f1140f5 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-output-files.xcfilelist	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Debug-output-files.xcfilelist	
+@@ -1,5 +1,4 @@
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CocoaAsyncSocket.framework
+-${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/KTVHTTPCache.framework
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/Kingfisher.framework
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/NVActivityIndicatorView.framework
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/SnapKit.framework
+\ No newline at end of file
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-input-files.xcfilelist b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-input-files.xcfilelist
+index 8b81d8e..a9fbfe5 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-input-files.xcfilelist	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-input-files.xcfilelist	
+@@ -1,6 +1,5 @@
+ ${PODS_ROOT}/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks.sh
+ ${BUILT_PRODUCTS_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework
+-${BUILT_PRODUCTS_DIR}/KTVHTTPCache/KTVHTTPCache.framework
+ ${BUILT_PRODUCTS_DIR}/Kingfisher/Kingfisher.framework
+ ${BUILT_PRODUCTS_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework
+ ${BUILT_PRODUCTS_DIR}/SnapKit/SnapKit.framework
+\ No newline at end of file
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-output-files.xcfilelist b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-output-files.xcfilelist
+index d596dad..f1140f5 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-output-files.xcfilelist	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-Release-output-files.xcfilelist	
+@@ -1,5 +1,4 @@
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CocoaAsyncSocket.framework
+-${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/KTVHTTPCache.framework
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/Kingfisher.framework
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/NVActivityIndicatorView.framework
+ ${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/SnapKit.framework
+\ No newline at end of file
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks.sh b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks.sh
+index c3a8ffd..3c6325b 100755
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks.sh	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks.sh	
+@@ -177,14 +177,12 @@ code_sign_if_enabled() {
+ 
+ if [[ "$CONFIGURATION" == "Debug" ]]; then
+   install_framework "${BUILT_PRODUCTS_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework"
+-  install_framework "${BUILT_PRODUCTS_DIR}/KTVHTTPCache/KTVHTTPCache.framework"
+   install_framework "${BUILT_PRODUCTS_DIR}/Kingfisher/Kingfisher.framework"
+   install_framework "${BUILT_PRODUCTS_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework"
+   install_framework "${BUILT_PRODUCTS_DIR}/SnapKit/SnapKit.framework"
+ fi
+ if [[ "$CONFIGURATION" == "Release" ]]; then
+   install_framework "${BUILT_PRODUCTS_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework"
+-  install_framework "${BUILT_PRODUCTS_DIR}/KTVHTTPCache/KTVHTTPCache.framework"
+   install_framework "${BUILT_PRODUCTS_DIR}/Kingfisher/Kingfisher.framework"
+   install_framework "${BUILT_PRODUCTS_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework"
+   install_framework "${BUILT_PRODUCTS_DIR}/SnapKit/SnapKit.framework"
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.debug.xcconfig b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.debug.xcconfig
+index 24dcc41..53779bb 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.debug.xcconfig	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.debug.xcconfig	
+@@ -1,12 +1,12 @@
+ ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES
+ CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO
+-FRAMEWORK_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "${PODS_CONFIGURATION_BUILD_DIR}/KTVHTTPCache" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
++FRAMEWORK_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
+ GCC_PREPROCESSOR_DEFINITIONS = $(inherited) COCOAPODS=1
+-HEADER_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/KTVHTTPCache/KTVHTTPCache.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher/Kingfisher.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit/SnapKit.framework/Headers"
++HEADER_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher/Kingfisher.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit/SnapKit.framework/Headers"
+ LD_RUNPATH_SEARCH_PATHS = $(inherited) /usr/lib/swift '@executable_path/Frameworks' '@loader_path/Frameworks'
+ LIBRARY_SEARCH_PATHS = $(inherited) "${TOOLCHAIN_DIR}/usr/lib/swift/${PLATFORM_NAME}" /usr/lib/swift $(SDKROOT)/usr/lib/swift
+-OTHER_LDFLAGS = $(inherited) -l"swiftCoreGraphics" -framework "Accelerate" -framework "CFNetwork" -framework "CocoaAsyncSocket" -framework "Foundation" -framework "KTVHTTPCache" -framework "Kingfisher" -framework "NVActivityIndicatorView" -framework "QuartzCore" -framework "Security" -framework "SnapKit" -framework "UIKit" -weak_framework "Combine" -weak_framework "SwiftUI"
+-OTHER_MODULE_VERIFIER_FLAGS = $(inherited) "-F${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "-F${PODS_CONFIGURATION_BUILD_DIR}/KTVHTTPCache" "-F${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "-F${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "-F${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
++OTHER_LDFLAGS = $(inherited) -l"swiftCoreGraphics" -framework "Accelerate" -framework "CFNetwork" -framework "CocoaAsyncSocket" -framework "Foundation" -framework "Kingfisher" -framework "NVActivityIndicatorView" -framework "QuartzCore" -framework "Security" -framework "SnapKit" -framework "UIKit" -weak_framework "Combine" -weak_framework "SwiftUI"
++OTHER_MODULE_VERIFIER_FLAGS = $(inherited) "-F${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "-F${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "-F${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "-F${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
+ OTHER_SWIFT_FLAGS = $(inherited) -D COCOAPODS
+ PODS_BUILD_DIR = ${BUILD_DIR}
+ PODS_CONFIGURATION_BUILD_DIR = ${PODS_BUILD_DIR}/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)
+diff --git a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.release.xcconfig b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.release.xcconfig
+index 24dcc41..53779bb 100644
+--- a/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.release.xcconfig	
++++ b/Pods/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.release.xcconfig	
+@@ -1,12 +1,12 @@
+ ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES
+ CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO
+-FRAMEWORK_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "${PODS_CONFIGURATION_BUILD_DIR}/KTVHTTPCache" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
++FRAMEWORK_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
+ GCC_PREPROCESSOR_DEFINITIONS = $(inherited) COCOAPODS=1
+-HEADER_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/KTVHTTPCache/KTVHTTPCache.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher/Kingfisher.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit/SnapKit.framework/Headers"
++HEADER_SEARCH_PATHS = $(inherited) "${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket/CocoaAsyncSocket.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher/Kingfisher.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView/NVActivityIndicatorView.framework/Headers" "${PODS_CONFIGURATION_BUILD_DIR}/SnapKit/SnapKit.framework/Headers"
+ LD_RUNPATH_SEARCH_PATHS = $(inherited) /usr/lib/swift '@executable_path/Frameworks' '@loader_path/Frameworks'
+ LIBRARY_SEARCH_PATHS = $(inherited) "${TOOLCHAIN_DIR}/usr/lib/swift/${PLATFORM_NAME}" /usr/lib/swift $(SDKROOT)/usr/lib/swift
+-OTHER_LDFLAGS = $(inherited) -l"swiftCoreGraphics" -framework "Accelerate" -framework "CFNetwork" -framework "CocoaAsyncSocket" -framework "Foundation" -framework "KTVHTTPCache" -framework "Kingfisher" -framework "NVActivityIndicatorView" -framework "QuartzCore" -framework "Security" -framework "SnapKit" -framework "UIKit" -weak_framework "Combine" -weak_framework "SwiftUI"
+-OTHER_MODULE_VERIFIER_FLAGS = $(inherited) "-F${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "-F${PODS_CONFIGURATION_BUILD_DIR}/KTVHTTPCache" "-F${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "-F${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "-F${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
++OTHER_LDFLAGS = $(inherited) -l"swiftCoreGraphics" -framework "Accelerate" -framework "CFNetwork" -framework "CocoaAsyncSocket" -framework "Foundation" -framework "Kingfisher" -framework "NVActivityIndicatorView" -framework "QuartzCore" -framework "Security" -framework "SnapKit" -framework "UIKit" -weak_framework "Combine" -weak_framework "SwiftUI"
++OTHER_MODULE_VERIFIER_FLAGS = $(inherited) "-F${PODS_CONFIGURATION_BUILD_DIR}/CocoaAsyncSocket" "-F${PODS_CONFIGURATION_BUILD_DIR}/Kingfisher" "-F${PODS_CONFIGURATION_BUILD_DIR}/NVActivityIndicatorView" "-F${PODS_CONFIGURATION_BUILD_DIR}/SnapKit"
+ OTHER_SWIFT_FLAGS = $(inherited) -D COCOAPODS
+ PODS_BUILD_DIR = ${BUILD_DIR}
+ PODS_CONFIGURATION_BUILD_DIR = ${PODS_BUILD_DIR}/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)
+diff --git a/README.md b/README.md
+index 6adfc51..eebfa08 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ `DouyinVideoExample` 是一个基于 Swift + UIKit 的仿抖音短视频播放示例项目，重点演示垂直分页视频流、AVPlayer 播放器封装、视频缓存预加载、播放器复用、全屏播放与页面间播放状态迁移等能力。
+ 
+-项目采用 MVVM + Coordinator 组织业务和导航，UI 主要使用 SnapKit 纯代码布局，播放链路基于 AVFoundation，并通过 KTVHTTPCache、Kingfisher 等组件补齐视频缓存和封面加载能力。
++项目采用 MVVM + Coordinator 组织业务和导航，UI 主要使用 SnapKit 纯代码布局，播放链路基于 AVFoundation，并通过 HTTPMediaCache、Kingfisher 等组件补齐视频缓存和封面加载能力。
+ 
+ ## 功能描述
+ 
+@@ -31,7 +31,7 @@
+ 
+ ### 缓存与预加载
+ 
+-- `VideoCacheManager` 基于 `KTVHTTPCache` 封装本地代理服务，播放时将原始视频地址转换为代理 URL，实现边下边播和磁盘缓存。
++- `VideoCacheManager` 基于 `HTTPMediaCache`（Swift Package）封装本地代理服务，播放时将原始视频地址转换为代理 URL，实现边下边播和磁盘缓存。
+ - 支持计算缓存大小、清理全部缓存、清理指定 URL 缓存、查询缓存状态和判断资源是否完整缓存。
+ - 默认限制视频缓存上限为 500 MB，并设置下载超时和可接受的媒体 Content-Type。
+ - `VideoPreloadManager` 根据当前播放索引计算前后预加载窗口，默认预加载前后各 1 条视频。
+@@ -74,15 +74,15 @@
+ - AVFoundation
+ - Combine
+ - SnapKit
+-- KTVHTTPCache
++- HTTPMediaCache（Swift Package）
+ - Kingfisher
+ - NVActivityIndicatorView
+-- CocoaPods
++- CocoaPods（SnapKit / Kingfisher / NVActivityIndicatorView）
+ 
+ ## 环境要求
+ 
+-- iOS 13.0+
+-- Xcode 12.0+
++- iOS 15.0+（HTTPMediaCache 要求 iOS 15+）
++- Xcode 15.3+
+ - CocoaPods
+ 
+ ## 安装与运行
+@@ -94,7 +94,7 @@
+    cd DouyinVideoExample
+    ```
+ 
+-2. 安装依赖：
++2. 安装 CocoaPods 依赖（HTTPMediaCache 由 Xcode 通过 Swift Package Manager 自动拉取）：
+ 
+    ```bash
+    pod install
+@@ -160,7 +160,7 @@ DouyinVideoExample/
+ 
+ ### `VideoCacheManager`
+ 
+-视频缓存服务，启动 KTVHTTPCache 本地代理，提供代理 URL、预加载、缓存查询、缓存清理、黑名单和预加载通知能力。
++视频缓存服务，启动 HTTPMediaCache 本地代理，提供代理 URL、预加载、缓存查询、缓存清理、黑名单和预加载通知能力。
+ 
+ ### `VideoPreloadManager`
+ 
+@@ -188,7 +188,7 @@ HomeViewController
+ HomeViewModel.updatePreloadStrategy(...)
+     -> VideoPreloadManager.updateStrategy(...)
+         -> VideoCacheManager.preload(url:length:)
+-            -> KTVHTTPCache Range Loader
++            -> HTTPMediaCache PreloadTask（字节级 Range 预加载）
+ ```
+ 
+ ## 示例数据
+@@ -214,7 +214,7 @@ HomeViewModel.updatePreloadStrategy(...)
+ ## 依赖说明
+ 
+ - [SnapKit](https://github.com/SnapKit/SnapKit)：Swift 自动布局 DSL。
+-- [KTVHTTPCache](https://github.com/ChangbaDev/KTVHTTPCache)：媒体代理缓存与 Range 预加载。
++- [HTTPMediaCache](https://github.com/sunimp/HTTPMediaCache)：Swift Package 实现的媒体代理缓存与 Range 预加载（替代原 KTVHTTPCache）。
+ - [Kingfisher](https://github.com/onevcat/Kingfisher)：封面图片下载与缓存。
+ - [NVActivityIndicatorView](https://github.com/ninjaprox/NVActivityIndicatorView)：加载动画组件。
+ 
