@@ -217,7 +217,13 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         // 若 plistOrientations 只有 Portrait，说明构建设置覆盖了 Info.plist（会导致无法横屏）。
         // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
         let plistOrientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations").map { "\($0)" } ?? "nil"
-        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public), forceLandscape=\(forcesLandscape, privacy: .public)")
+        // os.Logger 的插值参数是 escaping autoclosure：闭包里引用实例属性必须显式写 self.，
+        // 否则报 "Reference to property 'xxx' in closure requires explicit use of 'self'"。
+        // 这里统一先取局部常量再插值，比每条日志堆 self. 干净。
+        let gateActive = orientationGate.isFullscreenActive
+        let declared = supportedInterfaceOrientations.rawValue
+        let forceLandscape = forcesLandscape
+        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(gateActive, privacy: .public), declared=\(declared, privacy: .public), forceLandscape=\(forceLandscape, privacy: .public)")
         // 二次声明：浮层 window 显示后窗口才真正可用，这里再触发一次方向刷新
         refreshInterfaceOrientations()
         // 强制横屏的转屏不再在这里发起：由浮层在"进场前"调 requestEntryLandscape()，
