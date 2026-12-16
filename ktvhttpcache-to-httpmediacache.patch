@@ -65,7 +65,7 @@ index b773390..3837b9a 100644
  	rootObject = 8F9DE0312EE9165000F35415 /* Project object */;
  }
 diff --git a/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift b/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
-index ed6b5bb..4bb8d46 100644
+index ed6b5bb..69b0339 100644
 --- a/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
 +++ b/DouyinVideoExample/Components/Player/Cache/VideoCacheManager.swift
 @@ -1,5 +1,5 @@
@@ -126,8 +126,8 @@ index ed6b5bb..4bb8d46 100644
 +
 +    /// 代理是否已成功启动（`getProxyURL` 为同步接口，需要同步可读的状态）
 +    private var isProxyRunning = false
-+    /// 进行中的代理启动任务，避免并发重复启动
-+    private var proxyStartTask: Task<Void, Never>?
++    /// 进行中的代理启动任务：所有调用方共享同一次启动，避免并发重复 bind
++    private var proxyStartTask: Task<Bool, Never>?
  
      /// 手动加入的黑名单 URL 集合（业务层通过 addToBlacklist 管理）
      private var manualBlacklistedURLs: Set<URL> = []
@@ -168,7 +168,7 @@ index ed6b5bb..4bb8d46 100644
          let contentTypes = [
              "video/mp4",
              "video/mpeg",
-@@ -130,31 +172,45 @@ public class VideoCacheManager: NSObject {
+@@ -130,28 +172,57 @@ public class VideoCacheManager: NSObject {
              "binary/octet-stream",
              "application/x-www-form-urlencoded"
          ]
@@ -185,43 +185,60 @@ index ed6b5bb..4bb8d46 100644
      }
  
      /// 启动本地代理服务
++    ///
++    /// 并发约束：`HTTPMediaCache.start(port:)` 内部的 `NIOProxyServer` 在 `bind` 期间会让出 actor，
++    /// 并发调用可能重复 bind（后一次 EADDRINUSE）并把已成功启动的 channel/codec 回滚成 stopped，
++    /// 因此这里用单一 Task 串行化启动，所有调用方共享同一次结果。
      @discardableResult
 -    public func start() -> Bool {
 -        if KTVHTTPCache.proxyIsRunning() {
 +    public func start() async -> Bool {
-+        if await HTTPMediaCache.isRunning {
-+            isProxyRunning = true
++        if isProxyRunning, await HTTPMediaCache.isRunning {
              return true
          }
++        if let inFlight = proxyStartTask {
++            return await inFlight.value
++        }
  
-         do {
+-        do {
 -            try KTVHTTPCache.proxyStart()
 -            AppLog.cache.info("Proxy started successfully")
-+            try await HTTPMediaCache.start(port: Self.proxyPort)
-+            isProxyRunning = true
-+            AppLog.cache.info("Proxy started successfully on port \(Self.proxyPort)")
-             return true
-         } catch {
-+            isProxyRunning = false
-             AppLog.cache.error("Proxy start failed: \(error)")
-             return false
+-            return true
+-        } catch {
+-            AppLog.cache.error("Proxy start failed: \(error)")
+-            return false
++        let task = Task { [weak self] () -> Bool in
++            guard let self else { return false }
++            if await HTTPMediaCache.isRunning {
++                self.isProxyRunning = true
++                return true
++            }
++            do {
++                try await HTTPMediaCache.start(port: Self.proxyPort)
++                self.isProxyRunning = true
++                AppLog.cache.info("Proxy started successfully on port \(Self.proxyPort)")
++                return true
++            } catch {
++                self.isProxyRunning = false
++                AppLog.cache.error("Proxy start failed: \(error)")
++                return false
++            }
++        }
++        proxyStartTask = task
++        let result = await task.value
++        proxyStartTask = nil
++        return result
++    }
++
++    /// 同步入口的补齐启动：代理未就绪时异步拉起，本次调用降级为原始 URL
++    private func startIfNeeded() {
++        guard !isProxyRunning else { return }
++        Task { [weak self] in
++            _ = await self?.start()
          }
      }
  
-+    /// 同步入口的补齐启动：代理未就绪时异步拉起，本次调用降级为原始 URL
-+    private func startIfNeeded() {
-+        guard !isProxyRunning, proxyStartTask == nil else { return }
-+        proxyStartTask = Task { [weak self] in
-+            guard let self else { return }
-+            _ = await self.start()
-+            self.proxyStartTask = nil
-+        }
-+    }
-+
-     // MARK: - URL Handling
- 
-     /// 获取代理 URL
-@@ -166,57 +222,82 @@ public class VideoCacheManager: NSObject {
+@@ -166,57 +237,82 @@ public class VideoCacheManager: NSObject {
              return originalURL
          }
  
@@ -324,7 +341,7 @@ index ed6b5bb..4bb8d46 100644
      }
  
      /// 判断是否已缓存足够的预加载数据
-@@ -224,9 +305,9 @@ public class VideoCacheManager: NSObject {
+@@ -224,9 +320,9 @@ public class VideoCacheManager: NSObject {
      ///   - url: 视频 URL
      ///   - length: 期望已缓存的最小字节数
      /// - Returns: 是否已满足预加载字节要求
@@ -336,7 +353,7 @@ index ed6b5bb..4bb8d46 100644
          return cacheState.cached >= Int64(length)
      }
  
-@@ -242,74 +323,79 @@ public class VideoCacheManager: NSObject {
+@@ -242,74 +338,79 @@ public class VideoCacheManager: NSObject {
              return false
          }
  
@@ -437,10 +454,7 @@ index ed6b5bb..4bb8d46 100644
 -}
  
 -// MARK: - KTVHCDataLoaderDelegate
-+    /// 预加载结束（成功或失败）的统一收尾
-+    private func finishPreload(for url: URL, error: Error?) {
-+        _ = preloads.removeValue(forKey: url.absoluteString)
- 
+-
 -/// KTVHCDataLoaderDelegate 回调可能来自后台线程，
 -/// 统一通过 MainActor.run 调度到主线程处理可变状态
 -extension VideoCacheManager: KTVHCDataLoaderDelegate {
@@ -454,7 +468,10 @@ index ed6b5bb..4bb8d46 100644
 -            NotificationCenter.default.post(name: .videoCacheManagerPreloadFinished, object: self, userInfo: userInfo)
 -        }
 -    }
--
++    /// 预加载结束（成功或失败）的统一收尾
++    private func finishPreload(for url: URL, error: Error?) {
++        _ = preloads.removeValue(forKey: url.absoluteString)
+ 
 -    public func ktv_loader(_ loader: KTVHCDataLoader, didFailWithError error: Error) {
 -        guard let url = loader.request.url else { return }
 -        Task { @MainActor in
@@ -464,7 +481,7 @@ index ed6b5bb..4bb8d46 100644
              if isAutoBlacklistEnabled {
                  autoBlacklistedURLs.insert(url)
                  autoBlacklistTimestamps[url] = Date()
-@@ -317,15 +403,35 @@ extension VideoCacheManager: KTVHCDataLoaderDelegate {
+@@ -317,15 +418,35 @@ extension VideoCacheManager: KTVHCDataLoaderDelegate {
              delegate?.videoCacheManager(self, didFailPreloadFor: url, error: error)
              let userInfo: [AnyHashable: Any] = ["url": url, "error": error]
              NotificationCenter.default.post(name: .videoCacheManagerPreloadFailed, object: self, userInfo: userInfo)
@@ -507,7 +524,7 @@ index ed6b5bb..4bb8d46 100644
      }
  }
 diff --git a/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift b/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
-index 9e141c6..6ee4006 100644
+index 9e141c6..e3c035a 100644
 --- a/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
 +++ b/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
 @@ -167,12 +167,12 @@ public class VideoPreloadManager {
@@ -571,7 +588,16 @@ index 9e141c6..6ee4006 100644
          }
  
          AppLog.preload.debug("Preload schedule candidates=\(self.shortURLList(candidates)), running=\(self.shortURLList(Array(self.runningPreloads))), maxConcurrent=\(self.maxConcurrentPreloads)")
-@@ -321,18 +325,18 @@ public class VideoPreloadManager {
+@@ -295,6 +299,8 @@ public class VideoPreloadManager {
+             if runningPreloads.count >= maxConcurrentPreloads {
+                 break
+             }
++            // 候选收集阶段含 await，两次调度可能交错；这里再判一次，保持原同步实现「同一 URL 只计一次」的语义
++            guard !runningPreloads.contains(url) else { continue }
+ 
+             if cache.preload(url: url, length: preloadSize) {
+                 totalPreloadRequests += 1
+@@ -321,18 +327,18 @@ public class VideoPreloadManager {
      }
  
      /// 清理所有磁盘缓存
@@ -595,7 +621,7 @@ index 9e141c6..6ee4006 100644
          let now = Date()
          if let snapshot = cacheReadinessSnapshots[url],
             snapshot.requiredLength == preloadSize,
-@@ -340,7 +344,10 @@ public class VideoPreloadManager {
+@@ -340,7 +346,10 @@ public class VideoPreloadManager {
              return snapshot.isReady
          }
  
@@ -607,7 +633,7 @@ index 9e141c6..6ee4006 100644
          cacheReadinessSnapshots[url] = CacheReadinessSnapshot(
              requiredLength: preloadSize,
              isReady: isReady,
-@@ -379,7 +386,7 @@ public class VideoPreloadManager {
+@@ -379,7 +388,7 @@ public class VideoPreloadManager {
                  AppLog.preload.info("Preload finished url=\(url.lastPathComponent)")
                  #endif
              }
@@ -616,7 +642,7 @@ index 9e141c6..6ee4006 100644
              self.checkAndAdjustPreloadSize()
          }
      }
-@@ -398,7 +405,7 @@ public class VideoPreloadManager {
+@@ -398,7 +407,7 @@ public class VideoPreloadManager {
                  AppLog.preload.warning("Preload failed url=\(url.lastPathComponent)")
                  #endif
              }

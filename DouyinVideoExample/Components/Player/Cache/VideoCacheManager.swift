@@ -83,8 +83,8 @@ public class VideoCacheManager: NSObject {
 
     /// 代理是否已成功启动（`getProxyURL` 为同步接口，需要同步可读的状态）
     private var isProxyRunning = false
-    /// 进行中的代理启动任务，避免并发重复启动
-    private var proxyStartTask: Task<Void, Never>?
+    /// 进行中的代理启动任务：所有调用方共享同一次启动，避免并发重复 bind
+    private var proxyStartTask: Task<Bool, Never>?
 
     /// 手动加入的黑名单 URL 集合（业务层通过 addToBlacklist 管理）
     private var manualBlacklistedURLs: Set<URL> = []
@@ -182,32 +182,47 @@ public class VideoCacheManager: NSObject {
     }
 
     /// 启动本地代理服务
+    ///
+    /// 并发约束：`HTTPMediaCache.start(port:)` 内部的 `NIOProxyServer` 在 `bind` 期间会让出 actor，
+    /// 并发调用可能重复 bind（后一次 EADDRINUSE）并把已成功启动的 channel/codec 回滚成 stopped，
+    /// 因此这里用单一 Task 串行化启动，所有调用方共享同一次结果。
     @discardableResult
     public func start() async -> Bool {
-        if await HTTPMediaCache.isRunning {
-            isProxyRunning = true
+        if isProxyRunning, await HTTPMediaCache.isRunning {
             return true
+        }
+        if let inFlight = proxyStartTask {
+            return await inFlight.value
         }
 
-        do {
-            try await HTTPMediaCache.start(port: Self.proxyPort)
-            isProxyRunning = true
-            AppLog.cache.info("Proxy started successfully on port \(Self.proxyPort)")
-            return true
-        } catch {
-            isProxyRunning = false
-            AppLog.cache.error("Proxy start failed: \(error)")
-            return false
+        let task = Task { [weak self] () -> Bool in
+            guard let self else { return false }
+            if await HTTPMediaCache.isRunning {
+                self.isProxyRunning = true
+                return true
+            }
+            do {
+                try await HTTPMediaCache.start(port: Self.proxyPort)
+                self.isProxyRunning = true
+                AppLog.cache.info("Proxy started successfully on port \(Self.proxyPort)")
+                return true
+            } catch {
+                self.isProxyRunning = false
+                AppLog.cache.error("Proxy start failed: \(error)")
+                return false
+            }
         }
+        proxyStartTask = task
+        let result = await task.value
+        proxyStartTask = nil
+        return result
     }
 
     /// 同步入口的补齐启动：代理未就绪时异步拉起，本次调用降级为原始 URL
     private func startIfNeeded() {
-        guard !isProxyRunning, proxyStartTask == nil else { return }
-        proxyStartTask = Task { [weak self] in
-            guard let self else { return }
-            _ = await self.start()
-            self.proxyStartTask = nil
+        guard !isProxyRunning else { return }
+        Task { [weak self] in
+            _ = await self?.start()
         }
     }
 

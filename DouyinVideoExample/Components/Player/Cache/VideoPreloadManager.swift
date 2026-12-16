@@ -299,6 +299,8 @@ public class VideoPreloadManager {
             if runningPreloads.count >= maxConcurrentPreloads {
                 break
             }
+            // 候选收集阶段含 await，两次调度可能交错；这里再判一次，保持原同步实现「同一 URL 只计一次」的语义
+            guard !runningPreloads.contains(url) else { continue }
 
             if cache.preload(url: url, length: preloadSize) {
                 totalPreloadRequests += 1
