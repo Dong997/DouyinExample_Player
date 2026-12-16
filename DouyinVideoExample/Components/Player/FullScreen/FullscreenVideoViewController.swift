@@ -32,8 +32,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private var hasDismissed = false
     private var pendingDismissAfterRotation = false
     private var dismissFallbackWorkItem: DispatchWorkItem?
-    /// 退出全屏时的回调，用于通知外部恢复状态
-    var onDismiss: (() -> Void)?
+    /// 请求退出的回调（由浮层控制器实现：形变 → 迁回 → 收窗）
+    var onRequestClose: (() -> Void)?
     
     /// 承载播放器画面的容器视图
     private lazy var playerContainerView: UIView = {
@@ -157,7 +157,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         self.uiConfiguration = uiConfiguration
         self.orientationGate = orientationGate
         super.init(nibName: nil, bundle: nil)
-        self.modalPresentationStyle = .fullScreen
     }
     
     /// 不支持从 Storyboard 构建
@@ -442,14 +441,99 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         pendingDismissAfterRotation = false
         dismissFallbackWorkItem?.cancel()
         dismissFallbackWorkItem = nil
-        dismiss(animated: true) { [weak self] in
-            guard let self else { return }
-            // 画面已经（或马上）迁回列表小窗：恢复进全屏前的填充方式，小窗观感不变
-            self.updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
-            self.onDismiss?()
-            self.onDismiss = nil
+        // 交给浮层控制器：形变到原 cell → 迁回播放器视图 → 收窗。
+        // 本页不再自己 dismiss（浮层不是 present 出来的，没有 dismiss 可调）。
+        onRequestClose?()
+    }
+
+    // MARK: - 浮层转场（真实视图形变，零快照）
+
+    /// 把播放器容器形变到本页坐标里的 `sourceRect`（进场起点），黑底先透明
+    func prepareZoomEntry(from sourceRect: CGRect) {
+        view.layoutIfNeeded()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0)
+        playerContainerView.transform = Self.transform(mapping: sourceRect, to: playerContainerView.bounds)
+    }
+
+    /// 进场动画：从原小窗放大到铺满
+    func runZoomEntry(duration: TimeInterval, completion: (() -> Void)? = nil) {
+        UIView.animate(
+            withDuration: duration,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState]
+        ) {
+            self.view.backgroundColor = .black
+            self.playerContainerView.transform = .identity
+        } completion: { _ in
+            self.view.backgroundColor = .black
+            self.playerContainerView.transform = .identity
+            completion?()
         }
     }
+
+    /// 淡入进场（强制横屏模式：进场伴随转屏，几何动画会被打断）
+    func prepareFadeEntry() {
+        view.layoutIfNeeded()
+        view.alpha = 0
+    }
+
+    /// 淡入进场动画
+    func runFadeEntry(duration: TimeInterval, completion: (() -> Void)? = nil) {
+        UIView.animate(
+            withDuration: duration,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState]
+        ) {
+            self.view.alpha = 1
+        } completion: { _ in
+            self.view.alpha = 1
+            completion?()
+        }
+    }
+
+    /// 退场动画：真实画面收缩到原 cell 位置，黑底淡出
+    /// - Parameters:
+    ///   - targetRect: 目标矩形（本页坐标）
+    ///   - duration: 时长
+    ///   - completion: 动画结束回调（调用方在这之后才迁回播放器并收窗）
+    func runZoomExit(to targetRect: CGRect, duration: TimeInterval, completion: @escaping () -> Void) {
+        view.layoutIfNeeded()
+        let target = Self.transform(mapping: targetRect, to: playerContainerView.bounds)
+        UIView.animate(
+            withDuration: duration,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState]
+        ) {
+            self.view.backgroundColor = UIColor.black.withAlphaComponent(0)
+            self.playerContainerView.transform = target
+        } completion: { _ in
+            // 复位变换：随即播放器视图会被迁回 cell，这里不能留残余 transform
+            self.playerContainerView.transform = .identity
+            completion()
+        }
+    }
+
+    /// 退出后恢复进全屏前的填充方式（在容器迁回 cell 之前调用，小窗观感不变）
+    func restorePlaybackAfterExit() {
+        updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
+    }
+
+    /// 计算把 `bounds` 形变到 `targetRect` 的变换（只影响渲染，不改约束，内部布局不跳）
+    private static func transform(mapping targetRect: CGRect, to bounds: CGRect) -> CGAffineTransform {
+        guard bounds.width > 0, bounds.height > 0, targetRect.width > 0, targetRect.height > 0 else {
+            return .identity
+        }
+        return CGAffineTransform(
+            scaleX: targetRect.width / bounds.width,
+            y: targetRect.height / bounds.height
+        ).concatenating(
+            CGAffineTransform(
+                translationX: targetRect.midX - bounds.midX,
+                y: targetRect.midY - bounds.midY
+            )
+        )
+    }
+
 
     private func hideSpeedSelector() {
         isSpeedSelectorVisible = false

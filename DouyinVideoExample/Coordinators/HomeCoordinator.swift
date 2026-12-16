@@ -19,7 +19,7 @@ class HomeCoordinator: Coordinator {
     /// 方向闸门：全屏页打开横屏、其余页面锁竖屏
     private let orientationGate: PlayerOrientationGate
 
-    private var fullscreenTransitioningDelegate: FullscreenVideoTransitioningDelegate?
+    private var fullscreenOverlay: FullscreenOverlayController?
 
     /// 依赖全部由 `AppCoordinator`（组合根）注入，不再回退到单例
     init(
@@ -96,47 +96,29 @@ class HomeCoordinator: Coordinator {
         originView: UIView,
         onDismiss: @escaping () -> Void
     ) {
-        // 互斥守卫（借鉴参考项目的 isTransitioningFullscreen）：已有全屏页在展示时直接返回，
-        // 避免连点全屏按钮造成重复 present、把方向闸门与转场代理覆盖掉
-        guard navigationController.presentedViewController == nil else { return }
-        let fullscreenVC = FullscreenVideoViewController(
+        // 全屏已改为独立 window 浮层（见 FullscreenOverlayController）：
+        // 不再 present 页面、也不再有转场代理。方向闸门的放开、播放器视图的真实迁移、
+        // 进出动画都由浮层内部按固定时序完成（先开闸门 → 再建窗 → 再迁视图）。
+        let overlay: FullscreenOverlayController
+        if let existing = fullscreenOverlay {
+            overlay = existing
+        } else {
+            let created = FullscreenOverlayController(
+                configuration: configuration,
+                playback: playback,
+                orientationGate: orientationGate
+            )
+            fullscreenOverlay = created
+            overlay = created
+        }
+        // 重复进入由浮层自己守卫（已有一层浮层时直接返回）
+        overlay.present(
             videoURL: videoURL,
             currentTime: currentTime,
             aspectRatio: aspectRatio,
             player: player,
-            playback: playback,
-            uiConfiguration: configuration.ui,
-            orientationGate: orientationGate
-        )
-        fullscreenVC.onDismiss = { [weak self] in
-            self?.fullscreenTransitioningDelegate = nil
-            onDismiss()
-        }
-
-        // 强制横屏：配置打开且视频为横版时，全屏只允许横向。
-        // 若此时窗口还是竖屏，进全屏会伴随一次转屏，快照飞行会因几何变化而错位，
-        // 因此改用淡入淡出（prefersSimpleTransition）。
-        let forcesLandscape = configuration.ui.shouldForceLandscape(aspectRatio: aspectRatio)
-        let isLandscapeWindow = orientationMask == .landscapeLeft || orientationMask == .landscapeRight
-        let transitionDelegate = FullscreenVideoTransitioningDelegate(
             originView: originView,
-            fullscreenOrientationMask: forcesLandscape ? .landscape : orientationMask,
-            prefersSimpleTransition: forcesLandscape && !isLandscapeWindow
+            onDismiss: onDismiss
         )
-        fullscreenTransitioningDelegate = transitionDelegate
-        fullscreenVC.transitioningDelegate = transitionDelegate
-        fullscreenVC.modalPresentationStyle = .fullScreen
-
-        // 时序：必须在 present **之前**放开闸门，且掩码与全屏页将要声明的完全一致。
-        // UIKit 在 present 的瞬间就会求「App 级方向（AppDelegate → 闸门）∩ 全屏页 supportedInterfaceOrientations」，
-        // 交集为空会直接抛异常：
-        // "Supported orientations has no common orientation with the application, and
-        //  [FullscreenVideoViewController shouldAutorotate] is returning YES"。
-        // 之前闸门只在全屏页的 viewWillAppear 里打开（present 之后），强制横屏下就是空交集 → 崩溃。
-        orientationGate.enterFullscreen(
-            orientationMask: forcesLandscape ? .landscape : .allButUpsideDown
-        )
-
-        navigationController.present(fullscreenVC, animated: true, completion: nil)
     }
 }
