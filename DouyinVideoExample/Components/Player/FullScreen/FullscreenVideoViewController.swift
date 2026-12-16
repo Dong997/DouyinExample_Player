@@ -332,7 +332,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
 
         // 横屏退出：**先回正、再收缩**（与参考项目 `exitFullscreen` 完全一致）。
         // 回正期间容器仍铺满、随 window bounds 变化，画面跟着系统标准转场动画一起转。
-        updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
+        //
+        // 注意：这里**不再**切 `.aspectFill`。收缩的目标是卡片比例，切到 aspectFill 会把
+        // 最后一帧裁到容器高度，看起来像"被拉成设备高度"；保持进入时的填充方式最稳，
+        // 迁回 cell 前由 `restorePlaybackAfterExit()` 恢复成进入前的值。
         requestPortraitForExit()
     }
 
@@ -633,6 +636,12 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 退出后恢复进全屏前的填充方式（在容器迁回 cell 之前调用，小窗观感不变）
     func restorePlaybackAfterExit() {
         updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
+    }
+
+    /// 退出分段日志：收缩结束 / 迁移前后各打一次，确认中间没有"回到全屏尺寸"的帧。
+    func logExitGeometry(stage: String) {
+        let playerView = playerContainerView.subviews.first
+        AppLog.ui.info("Fullscreen exit stage=\(stage, privacy: .public): content=\(self.view.bounds.size.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.dyLogString, privacy: .public), containerMode=\(self.isContainerInFrameMode, privacy: .public), playerView=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), gravity=\(String(describing: self.playback.configuration.videoGravity), privacy: .public)")
     }
 
     /// 退出日志：核对播放器视图迁回后的真实几何。
