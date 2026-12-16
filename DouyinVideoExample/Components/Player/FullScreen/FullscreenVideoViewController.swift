@@ -793,9 +793,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         // 全屏容器空着只剩黑底。
         // 参考项目 AlloyPlayer 的转场来源视图就是播放器视图本身（`AlloyPlayerView` 始终存在），
         // 天然不会出现"容器里没有视图"，所以这里显式确保视图挂到全屏容器上。
-        if player.containerView !== playerContainerView {
-            player.updateContainer(playerContainerView)
-        }
+        // 同一套身份校验（按当前实例的播放器视图判断，而不是容器对象），
+        // 真正的尺寸修正由 didAttachToWindow 里的第二次 ensure 完成。
+        ensurePlayerViewAttached()
     }
 
     /// 确保播放器视图真的挂在全屏容器里。
@@ -806,9 +806,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 这里在内容页真正进入 window、拿到尺寸之后再做一次归属校验与布局。
     func ensurePlayerViewAttached() {
         view.layoutIfNeeded()
-        if player.containerView !== playerContainerView {
-            AppLog.ui.warning("Fullscreen player not attached, migrating now: containerViewSet=\(self.player.containerView != nil, privacy: .public)")
+        // 身份校验必须用"当前实例的播放器视图"，不能用 `containerView`：
+        // 对象池切换实例后，新实例的 containerView 可能还是上一个视频的容器，
+        // 仅比较容器会误判成"已挂好"，于是新画面留在 cell 里、全屏只剩黑底。
+        let playerView = player.attachedPlayerView
+        let attachedToContainer = playerView?.superview === playerContainerView
+        if !attachedToContainer {
+            AppLog.ui.warning("Fullscreen player view not in container, remigrating: player=\(String(ObjectIdentifier(self.player).hashValue, radix: 16), privacy: .public), url=\(String(describing: self.player.currentURL?.lastPathComponent), privacy: .public), playerView=\(playerView.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil", privacy: .public), currentSuperview=\(playerView?.superview.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil", privacy: .public)")
             player.updateContainer(playerContainerView)
+        }
+        // 清掉全屏容器里不属于当前实例的残留视图（上一个视频、旧实例留下的画面）
+        for subview in playerContainerView.subviews where subview !== player.attachedPlayerView {
+            subview.removeFromSuperview()
         }
         playerContainerView.layoutIfNeeded()
     }
@@ -820,13 +829,17 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         let subviews = playerContainerView.subviews
             .map { "\(type(of: $0))=\($0.frame.dyLogString)" }
             .joined(separator: " | ")
-        AppLog.ui.info("Fullscreen player attach stage=\(stage, privacy: .public): attached=\(attached, privacy: .public), playerView=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), hidden=\(playerView?.isHidden ?? true, privacy: .public), alpha=\(playerView?.alpha ?? -1, privacy: .public), containerBounds=\(self.playerContainerView.bounds.dyLogString, privacy: .public), subviewCount=\(self.playerContainerView.subviews.count, privacy: .public), subviews=[\(subviews, privacy: .public)]")
+        let playerID = String(ObjectIdentifier(self.player).hashValue, radix: 16)
+        let playerViewID = playerView.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil"
+        let superviewID = playerView?.superview.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil"
+        let url = player.currentURL?.lastPathComponent ?? "nil"
+        AppLog.ui.info("Fullscreen player attach stage=\(stage, privacy: .public): player=\(playerID, privacy: .public), playerView=\(playerViewID, privacy: .public), superview=\(superviewID, privacy: .public), url=\(url, privacy: .public), attached=\(attached, privacy: .public), frame=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), hidden=\(playerView?.isHidden ?? true, privacy: .public), alpha=\(playerView?.alpha ?? -1, privacy: .public), containerBounds=\(self.playerContainerView.bounds.dyLogString, privacy: .public), subviewCount=\(self.playerContainerView.subviews.count, privacy: .public), subviews=[\(subviews, privacy: .public)]")
     }
 
     /// 播放器视图是否真的挂在全屏容器里。
     /// 退出动画以它为前置条件：视图不在容器里时做收缩动画，中途只会是一块黑。
     var hasAttachedPlayerView: Bool {
-        return player.containerView === playerContainerView
+        return player.attachedPlayerView?.superview === playerContainerView
     }
 
     /// 回正完成后，把卡片无动画地对齐到竖屏坐标下的 cell 矩形

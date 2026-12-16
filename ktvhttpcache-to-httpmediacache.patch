@@ -1,84 +1,89 @@
-diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
-index 0fe94ce..5c32eaf 100644
---- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
-+++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
-@@ -135,7 +135,8 @@ final class FullscreenOverlayController {
-         self.containerView = container
-         AppLog.ui.info("Fullscreen overlay attached: container=\(container.frame.dyLogString, privacy: .public), content=\(contentVC.view.frame.dyLogString, privacy: .public), window=\(window.bounds.dyLogString, privacy: .public), hidden=\(container.isHidden, privacy: .public), alpha=\(container.alpha, privacy: .public)")
- 
--        // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动
-+        // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动；
-+        // 内部会先做一次归属校验，保证播放器视图确实挂进全屏容器
-         contentVC.didAttachToWindow()
-         // 状态栏与 Home Indicator 由根控制器按闸门状态重新查询
-         window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
-@@ -145,7 +146,14 @@ final class FullscreenOverlayController {
-         startObservingDeviceOrientation()
- 
-         // 与参考项目一致：先摆到原小窗位置（frame 模式），再展开
--        let startRect = screenRect(of: originView, in: contentVC.view)
-+        contentVC.logPlayerAttachment(stage: "beforeEntry")
-+        var startRect = screenRect(of: originView, in: contentVC.view)
-+        // 起点无效（cell 已不在 window / 尺寸为零）时不要用零矩形起跳，
-+        // 否则播放器视图会被摆成 0x0，看起来就是"全屏里没有画面"。
-+        if startRect.width < 1 || startRect.height < 1 {
-+            AppLog.ui.error("Fullscreen entry source rect invalid: originInWindow=\(originView.window != nil, privacy: .public), rect=\(startRect.dyLogString, privacy: .public), fallbackToFullBounds")
-+            startRect = contentVC.view.bounds
-+        }
-         contentVC.prepareEntry(from: startRect)
-         // 跟随设备：直接展开；强制横屏：先转屏，等真实回调到了再展开
-         contentVC.requestEntryLandscape()
-diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index d7dc23b..673301e 100644
---- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-+++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -211,6 +211,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-     /// 内容页已挂到宿主 window（不再是子控制器，VC 生命周期回调不会触发）：
-     /// 进入时的初始化统一由浮层在这里驱动。
-     func didAttachToWindow() {
-+        // 此时内容页 view 已加入 window 且有真实尺寸，先做一次布局再校验播放器视图归属。
-+        view.layoutIfNeeded()
-+        ensurePlayerViewAttached()
-         orientationGate.enterFullscreen(orientationMask: fullscreenOrientations)
-         refreshInterfaceOrientations()
- 
-@@ -229,6 +232,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-         updateCloseButtonLayout()
-         showControls(animated: false)
-         scheduleControlsAutoHide()
-+        logPlayerAttachment(stage: "didAttachToWindow")
-     }
- 
-     /// 宿主 window 尺寸 / 安全区变化后（旋转完成、状态栏显隐）重排控件。
-@@ -794,6 +798,31 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+diff --git a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
+index ae57972..ae31ef2 100644
+--- a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
++++ b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
+@@ -385,6 +385,9 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
          }
      }
+     
++    /// 当前实例的播放器视图（供上层做身份校验，避免容器对象比较带来的误判）
++    public var attachedPlayerView: UIView? { playerView }
++
+     /// 设置播放速度（0.5x ~ 3.0x）
+     /// 如果当前未播放，会直接以指定倍速开始播放
+     public func setPlaybackRate(_ rate: Float) {
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+index 673301e..f217f2a 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+@@ -793,9 +793,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         // 全屏容器空着只剩黑底。
+         // 参考项目 AlloyPlayer 的转场来源视图就是播放器视图本身（`AlloyPlayerView` 始终存在），
+         // 天然不会出现"容器里没有视图"，所以这里显式确保视图挂到全屏容器上。
+-        if player.containerView !== playerContainerView {
+-            player.updateContainer(playerContainerView)
+-        }
++        // 同一套身份校验（按当前实例的播放器视图判断，而不是容器对象），
++        // 真正的尺寸修正由 didAttachToWindow 里的第二次 ensure 完成。
++        ensurePlayerViewAttached()
+     }
  
-+    /// 确保播放器视图真的挂在全屏容器里。
-+    ///
-+    /// `playVideo()` 在 `viewDidLoad` 阶段执行（此时内容页 view 还没有 window 尺寸），
-+    /// 且 `playWithCache` 对"同 URL 已加载"会走快路径（只 resume、不重挂视图）。
-+    /// 两种情况都会让播放器视图留在列表 cell，全屏容器空着只剩黑底。
-+    /// 这里在内容页真正进入 window、拿到尺寸之后再做一次归属校验与布局。
-+    func ensurePlayerViewAttached() {
-+        view.layoutIfNeeded()
-+        if player.containerView !== playerContainerView {
-+            AppLog.ui.warning("Fullscreen player not attached, migrating now: containerViewSet=\(self.player.containerView != nil, privacy: .public)")
-+            player.updateContainer(playerContainerView)
+     /// 确保播放器视图真的挂在全屏容器里。
+@@ -806,10 +806,19 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     /// 这里在内容页真正进入 window、拿到尺寸之后再做一次归属校验与布局。
+     func ensurePlayerViewAttached() {
+         view.layoutIfNeeded()
+-        if player.containerView !== playerContainerView {
+-            AppLog.ui.warning("Fullscreen player not attached, migrating now: containerViewSet=\(self.player.containerView != nil, privacy: .public)")
++        // 身份校验必须用"当前实例的播放器视图"，不能用 `containerView`：
++        // 对象池切换实例后，新实例的 containerView 可能还是上一个视频的容器，
++        // 仅比较容器会误判成"已挂好"，于是新画面留在 cell 里、全屏只剩黑底。
++        let playerView = player.attachedPlayerView
++        let attachedToContainer = playerView?.superview === playerContainerView
++        if !attachedToContainer {
++            AppLog.ui.warning("Fullscreen player view not in container, remigrating: player=\(String(ObjectIdentifier(self.player).hashValue, radix: 16), privacy: .public), url=\(String(describing: self.player.currentURL?.lastPathComponent), privacy: .public), playerView=\(playerView.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil", privacy: .public), currentSuperview=\(playerView?.superview.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil", privacy: .public)")
+             player.updateContainer(playerContainerView)
+         }
++        // 清掉全屏容器里不属于当前实例的残留视图（上一个视频、旧实例留下的画面）
++        for subview in playerContainerView.subviews where subview !== player.attachedPlayerView {
++            subview.removeFromSuperview()
 +        }
-+        playerContainerView.layoutIfNeeded()
-+    }
-+
-+    /// 进入前后打印播放器视图的真实归属与几何，用于区分"没挂上 / 尺寸为零 / 被遮住"
-+    func logPlayerAttachment(stage: String) {
-+        let playerView = playerContainerView.subviews.first
-+        let attached = playerView?.superview === playerContainerView
-+        let subviews = playerContainerView.subviews
-+            .map { "\(type(of: $0))=\($0.frame.dyLogString)" }
-+            .joined(separator: " | ")
-+        AppLog.ui.info("Fullscreen player attach stage=\(stage, privacy: .public): attached=\(attached, privacy: .public), playerView=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), hidden=\(playerView?.isHidden ?? true, privacy: .public), alpha=\(playerView?.alpha ?? -1, privacy: .public), containerBounds=\(self.playerContainerView.bounds.dyLogString, privacy: .public), subviewCount=\(self.playerContainerView.subviews.count, privacy: .public), subviews=[\(subviews, privacy: .public)]")
-+    }
-+
+         playerContainerView.layoutIfNeeded()
+     }
+ 
+@@ -820,13 +829,17 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         let subviews = playerContainerView.subviews
+             .map { "\(type(of: $0))=\($0.frame.dyLogString)" }
+             .joined(separator: " | ")
+-        AppLog.ui.info("Fullscreen player attach stage=\(stage, privacy: .public): attached=\(attached, privacy: .public), playerView=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), hidden=\(playerView?.isHidden ?? true, privacy: .public), alpha=\(playerView?.alpha ?? -1, privacy: .public), containerBounds=\(self.playerContainerView.bounds.dyLogString, privacy: .public), subviewCount=\(self.playerContainerView.subviews.count, privacy: .public), subviews=[\(subviews, privacy: .public)]")
++        let playerID = String(ObjectIdentifier(self.player).hashValue, radix: 16)
++        let playerViewID = playerView.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil"
++        let superviewID = playerView?.superview.map { String(ObjectIdentifier($0).hashValue, radix: 16) } ?? "nil"
++        let url = player.currentURL?.lastPathComponent ?? "nil"
++        AppLog.ui.info("Fullscreen player attach stage=\(stage, privacy: .public): player=\(playerID, privacy: .public), playerView=\(playerViewID, privacy: .public), superview=\(superviewID, privacy: .public), url=\(url, privacy: .public), attached=\(attached, privacy: .public), frame=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), hidden=\(playerView?.isHidden ?? true, privacy: .public), alpha=\(playerView?.alpha ?? -1, privacy: .public), containerBounds=\(self.playerContainerView.bounds.dyLogString, privacy: .public), subviewCount=\(self.playerContainerView.subviews.count, privacy: .public), subviews=[\(subviews, privacy: .public)]")
+     }
+ 
      /// 播放器视图是否真的挂在全屏容器里。
      /// 退出动画以它为前置条件：视图不在容器里时做收缩动画，中途只会是一块黑。
      var hasAttachedPlayerView: Bool {
+-        return player.containerView === playerContainerView
++        return player.attachedPlayerView?.superview === playerContainerView
+     }
+ 
+     /// 回正完成后，把卡片无动画地对齐到竖屏坐标下的 cell 矩形
+diff --git a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift b/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
+index c95311b..dfd9200 100644
+--- a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
++++ b/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
+@@ -235,6 +235,11 @@ public protocol DYVideoPlayerPreloadable: AnyObject {
+ /// 由 `DYVideoPlayer` 实现，通过初始化参数注入，避免子页面直接访问全局 `DYPlayerManager`。
+ public protocol DYVideoPlayerSession: AnyObject, DYVideoAdvancedControlInput, DYVideoPlayerPreloadable {
+     var containerView: UIView? { get }
++    /// 当前实例的播放器视图（真实视图）。
++    ///
++    /// `containerView` 只记录"上次被要求挂到哪个容器"，对象池切换实例时可能与实际层级不一致；
++    /// 需要判断"画面到底挂在谁身上"时必须用这个视图的 `superview` 做身份比较。
++    var attachedPlayerView: UIView? { get }
+     var originalURL: URL? { get }
+     var currentURL: URL? { get }
+     func updateContainer(_ view: UIView)

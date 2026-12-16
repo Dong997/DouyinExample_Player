@@ -235,6 +235,11 @@ public protocol DYVideoPlayerPreloadable: AnyObject {
 /// 由 `DYVideoPlayer` 实现，通过初始化参数注入，避免子页面直接访问全局 `DYPlayerManager`。
 public protocol DYVideoPlayerSession: AnyObject, DYVideoAdvancedControlInput, DYVideoPlayerPreloadable {
     var containerView: UIView? { get }
+    /// 当前实例的播放器视图（真实视图）。
+    ///
+    /// `containerView` 只记录"上次被要求挂到哪个容器"，对象池切换实例时可能与实际层级不一致；
+    /// 需要判断"画面到底挂在谁身上"时必须用这个视图的 `superview` 做身份比较。
+    var attachedPlayerView: UIView? { get }
     var originalURL: URL? { get }
     var currentURL: URL? { get }
     func updateContainer(_ view: UIView)

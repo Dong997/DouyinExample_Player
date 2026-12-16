@@ -385,6 +385,9 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
         }
     }
     
+    /// 当前实例的播放器视图（供上层做身份校验，避免容器对象比较带来的误判）
+    public var attachedPlayerView: UIView? { playerView }
+
     /// 设置播放速度（0.5x ~ 3.0x）
     /// 如果当前未播放，会直接以指定倍速开始播放
     public func setPlaybackRate(_ rate: Float) {
