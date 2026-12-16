@@ -211,6 +211,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 内容页已挂到宿主 window（不再是子控制器，VC 生命周期回调不会触发）：
     /// 进入时的初始化统一由浮层在这里驱动。
     func didAttachToWindow() {
+        // 此时内容页 view 已加入 window 且有真实尺寸，先做一次布局再校验播放器视图归属。
+        view.layoutIfNeeded()
+        ensurePlayerViewAttached()
         orientationGate.enterFullscreen(orientationMask: fullscreenOrientations)
         refreshInterfaceOrientations()
 
@@ -229,6 +232,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         updateCloseButtonLayout()
         showControls(animated: false)
         scheduleControlsAutoHide()
+        logPlayerAttachment(stage: "didAttachToWindow")
     }
 
     /// 宿主 window 尺寸 / 安全区变化后（旋转完成、状态栏显隐）重排控件。
@@ -792,6 +796,31 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         if player.containerView !== playerContainerView {
             player.updateContainer(playerContainerView)
         }
+    }
+
+    /// 确保播放器视图真的挂在全屏容器里。
+    ///
+    /// `playVideo()` 在 `viewDidLoad` 阶段执行（此时内容页 view 还没有 window 尺寸），
+    /// 且 `playWithCache` 对"同 URL 已加载"会走快路径（只 resume、不重挂视图）。
+    /// 两种情况都会让播放器视图留在列表 cell，全屏容器空着只剩黑底。
+    /// 这里在内容页真正进入 window、拿到尺寸之后再做一次归属校验与布局。
+    func ensurePlayerViewAttached() {
+        view.layoutIfNeeded()
+        if player.containerView !== playerContainerView {
+            AppLog.ui.warning("Fullscreen player not attached, migrating now: containerViewSet=\(self.player.containerView != nil, privacy: .public)")
+            player.updateContainer(playerContainerView)
+        }
+        playerContainerView.layoutIfNeeded()
+    }
+
+    /// 进入前后打印播放器视图的真实归属与几何，用于区分"没挂上 / 尺寸为零 / 被遮住"
+    func logPlayerAttachment(stage: String) {
+        let playerView = playerContainerView.subviews.first
+        let attached = playerView?.superview === playerContainerView
+        let subviews = playerContainerView.subviews
+            .map { "\(type(of: $0))=\($0.frame.dyLogString)" }
+            .joined(separator: " | ")
+        AppLog.ui.info("Fullscreen player attach stage=\(stage, privacy: .public): attached=\(attached, privacy: .public), playerView=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), hidden=\(playerView?.isHidden ?? true, privacy: .public), alpha=\(playerView?.alpha ?? -1, privacy: .public), containerBounds=\(self.playerContainerView.bounds.dyLogString, privacy: .public), subviewCount=\(self.playerContainerView.subviews.count, privacy: .public), subviews=[\(subviews, privacy: .public)]")
     }
 
     /// 播放器视图是否真的挂在全屏容器里。

@@ -1,58 +1,84 @@
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
-index 119dadd..0fe94ce 100644
+index 0fe94ce..5c32eaf 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
-@@ -229,17 +229,19 @@ final class FullscreenOverlayController {
-         }
-         // 关键顺序：先把画面迁回原 cell 并恢复约束，再移除容器，中间不存在"两边都没有画面"的帧
-         //
--        // 迁移前必须把内容页从"frame 模式"复位成约束模式：
--        // 收缩动画结束后容器仍是 frame 模式、尺寸是退出瞬间的全屏高度，
--        // 播放器视图带着这个 frame 迁回 cell，会先按设备高度渲染一帧甚至停留（aspectFill 下即"被拉满"）。
--        content?.syncGeometryToWindow()
-+        // 注意：这里**不能**调用 `syncGeometryToWindow()`。
-+        // 它会把容器 frame 设回 `view.bounds`（全屏尺寸），等于在"收缩到卡片"之后
-+        // 又恢复成满屏，中间多渲染一帧设备高度 —— 正是真机截图里的那一帧。
-+        // 收缩结束时的卡片 frame 必须原样接到迁移，中间不做任何几何重置。
-+        content?.logExitGeometry(stage: "before-migrate")
-         content?.restorePlaybackAfterExit()
-         let callback = onDismiss
-         onDismiss = nil
-         callback?()
--        // 迁移后立刻布局，避免播放器视图在新容器里还用旧 frame 渲染
-+        // 迁移后立刻布局，让播放器视图的 edges 约束马上落到卡片尺寸
-         if let originView {
-             originView.layoutIfNeeded()
-+            content?.logExitGeometry(stage: "after-migrate")
-             content?.logPostExitGeometry(cellContainer: originView)
-         }
+@@ -135,7 +135,8 @@ final class FullscreenOverlayController {
+         self.containerView = container
+         AppLog.ui.info("Fullscreen overlay attached: container=\(container.frame.dyLogString, privacy: .public), content=\(contentVC.view.frame.dyLogString, privacy: .public), window=\(window.bounds.dyLogString, privacy: .public), hidden=\(container.isHidden, privacy: .public), alpha=\(container.alpha, privacy: .public)")
  
+-        // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动
++        // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动；
++        // 内部会先做一次归属校验，保证播放器视图确实挂进全屏容器
+         contentVC.didAttachToWindow()
+         // 状态栏与 Home Indicator 由根控制器按闸门状态重新查询
+         window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+@@ -145,7 +146,14 @@ final class FullscreenOverlayController {
+         startObservingDeviceOrientation()
+ 
+         // 与参考项目一致：先摆到原小窗位置（frame 模式），再展开
+-        let startRect = screenRect(of: originView, in: contentVC.view)
++        contentVC.logPlayerAttachment(stage: "beforeEntry")
++        var startRect = screenRect(of: originView, in: contentVC.view)
++        // 起点无效（cell 已不在 window / 尺寸为零）时不要用零矩形起跳，
++        // 否则播放器视图会被摆成 0x0，看起来就是"全屏里没有画面"。
++        if startRect.width < 1 || startRect.height < 1 {
++            AppLog.ui.error("Fullscreen entry source rect invalid: originInWindow=\(originView.window != nil, privacy: .public), rect=\(startRect.dyLogString, privacy: .public), fallbackToFullBounds")
++            startRect = contentVC.view.bounds
++        }
+         contentVC.prepareEntry(from: startRect)
+         // 跟随设备：直接展开；强制横屏：先转屏，等真实回调到了再展开
+         contentVC.requestEntryLandscape()
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index f812114..d7dc23b 100644
+index d7dc23b..673301e 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -332,7 +332,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -211,6 +211,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     /// 内容页已挂到宿主 window（不再是子控制器，VC 生命周期回调不会触发）：
+     /// 进入时的初始化统一由浮层在这里驱动。
+     func didAttachToWindow() {
++        // 此时内容页 view 已加入 window 且有真实尺寸，先做一次布局再校验播放器视图归属。
++        view.layoutIfNeeded()
++        ensurePlayerViewAttached()
+         orientationGate.enterFullscreen(orientationMask: fullscreenOrientations)
+         refreshInterfaceOrientations()
  
-         // 横屏退出：**先回正、再收缩**（与参考项目 `exitFullscreen` 完全一致）。
-         // 回正期间容器仍铺满、随 window bounds 变化，画面跟着系统标准转场动画一起转。
--        updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
-+        //
-+        // 注意：这里**不再**切 `.aspectFill`。收缩的目标是卡片比例，切到 aspectFill 会把
-+        // 最后一帧裁到容器高度，看起来像"被拉成设备高度"；保持进入时的填充方式最稳，
-+        // 迁回 cell 前由 `restorePlaybackAfterExit()` 恢复成进入前的值。
-         requestPortraitForExit()
+@@ -229,6 +232,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         updateCloseButtonLayout()
+         showControls(animated: false)
+         scheduleControlsAutoHide()
++        logPlayerAttachment(stage: "didAttachToWindow")
      }
  
-@@ -635,6 +638,12 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-         updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
+     /// 宿主 window 尺寸 / 安全区变化后（旋转完成、状态栏显隐）重排控件。
+@@ -794,6 +798,31 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         }
      }
  
-+    /// 退出分段日志：收缩结束 / 迁移前后各打一次，确认中间没有"回到全屏尺寸"的帧。
-+    func logExitGeometry(stage: String) {
-+        let playerView = playerContainerView.subviews.first
-+        AppLog.ui.info("Fullscreen exit stage=\(stage, privacy: .public): content=\(self.view.bounds.size.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.dyLogString, privacy: .public), containerMode=\(self.isContainerInFrameMode, privacy: .public), playerView=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), gravity=\(String(describing: self.playback.configuration.videoGravity), privacy: .public)")
++    /// 确保播放器视图真的挂在全屏容器里。
++    ///
++    /// `playVideo()` 在 `viewDidLoad` 阶段执行（此时内容页 view 还没有 window 尺寸），
++    /// 且 `playWithCache` 对"同 URL 已加载"会走快路径（只 resume、不重挂视图）。
++    /// 两种情况都会让播放器视图留在列表 cell，全屏容器空着只剩黑底。
++    /// 这里在内容页真正进入 window、拿到尺寸之后再做一次归属校验与布局。
++    func ensurePlayerViewAttached() {
++        view.layoutIfNeeded()
++        if player.containerView !== playerContainerView {
++            AppLog.ui.warning("Fullscreen player not attached, migrating now: containerViewSet=\(self.player.containerView != nil, privacy: .public)")
++            player.updateContainer(playerContainerView)
++        }
++        playerContainerView.layoutIfNeeded()
 +    }
 +
-     /// 退出日志：核对播放器视图迁回后的真实几何。
-     ///
-     /// 现象"画面高度等于设备高度"通常来自两处：① 迁移时播放器视图仍带着全屏高度的 frame，
++    /// 进入前后打印播放器视图的真实归属与几何，用于区分"没挂上 / 尺寸为零 / 被遮住"
++    func logPlayerAttachment(stage: String) {
++        let playerView = playerContainerView.subviews.first
++        let attached = playerView?.superview === playerContainerView
++        let subviews = playerContainerView.subviews
++            .map { "\(type(of: $0))=\($0.frame.dyLogString)" }
++            .joined(separator: " | ")
++        AppLog.ui.info("Fullscreen player attach stage=\(stage, privacy: .public): attached=\(attached, privacy: .public), playerView=\(playerView?.frame.dyLogString ?? "nil", privacy: .public), hidden=\(playerView?.isHidden ?? true, privacy: .public), alpha=\(playerView?.alpha ?? -1, privacy: .public), containerBounds=\(self.playerContainerView.bounds.dyLogString, privacy: .public), subviewCount=\(self.playerContainerView.subviews.count, privacy: .public), subviews=[\(subviews, privacy: .public)]")
++    }
++
+     /// 播放器视图是否真的挂在全屏容器里。
+     /// 退出动画以它为前置条件：视图不在容器里时做收缩动画，中途只会是一块黑。
+     var hasAttachedPlayerView: Bool {

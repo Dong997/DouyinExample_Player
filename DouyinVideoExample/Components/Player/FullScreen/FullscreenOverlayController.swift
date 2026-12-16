@@ -135,7 +135,8 @@ final class FullscreenOverlayController {
         self.containerView = container
         AppLog.ui.info("Fullscreen overlay attached: container=\(container.frame.dyLogString, privacy: .public), content=\(contentVC.view.frame.dyLogString, privacy: .public), window=\(window.bounds.dyLogString, privacy: .public), hidden=\(container.isHidden, privacy: .public), alpha=\(container.alpha, privacy: .public)")
 
-        // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动
+        // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动；
+        // 内部会先做一次归属校验，保证播放器视图确实挂进全屏容器
         contentVC.didAttachToWindow()
         // 状态栏与 Home Indicator 由根控制器按闸门状态重新查询
         window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
@@ -145,7 +146,14 @@ final class FullscreenOverlayController {
         startObservingDeviceOrientation()
 
         // 与参考项目一致：先摆到原小窗位置（frame 模式），再展开
-        let startRect = screenRect(of: originView, in: contentVC.view)
+        contentVC.logPlayerAttachment(stage: "beforeEntry")
+        var startRect = screenRect(of: originView, in: contentVC.view)
+        // 起点无效（cell 已不在 window / 尺寸为零）时不要用零矩形起跳，
+        // 否则播放器视图会被摆成 0x0，看起来就是"全屏里没有画面"。
+        if startRect.width < 1 || startRect.height < 1 {
+            AppLog.ui.error("Fullscreen entry source rect invalid: originInWindow=\(originView.window != nil, privacy: .public), rect=\(startRect.dyLogString, privacy: .public), fallbackToFullBounds")
+            startRect = contentVC.view.bounds
+        }
         contentVC.prepareEntry(from: startRect)
         // 跟随设备：直接展开；强制横屏：先转屏，等真实回调到了再展开
         contentVC.requestEntryLandscape()
