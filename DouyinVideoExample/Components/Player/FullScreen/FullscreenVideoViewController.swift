@@ -368,9 +368,20 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         return scene.interfaceOrientation == .portrait || scene.interfaceOrientation == .portraitUpsideDown
     }
 
+    /// 退出收缩前的几何就绪判定。
+    ///
+    /// `windowScene.interfaceOrientation` 的翻转**早于**布局完成，只看它会拿到"方向已是竖屏、
+    /// window/容器仍是横屏尺寸"的中间态，收缩就会从放大的横屏 frame 猛缩回去。
+    /// 因此这里额外要求 window.bounds 也已经是竖屏几何。
+    private var isExitGeometryReady: Bool {
+        guard isScenePortrait else { return false }
+        guard let window = view.window else { return true }
+        return window.bounds.height >= window.bounds.width
+    }
+
     private func waitForPortraitForExit(remaining: Int) {
         guard pendingExitAfterRotation else { return }
-        if isScenePortrait || remaining <= 0 {
+        if isExitGeometryReady || remaining <= 0 {
             beginShrinkAfterRotation()
             return
         }
@@ -383,15 +394,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private func beginShrinkAfterRotation() {
         guard pendingExitAfterRotation else { return }
         pendingExitAfterRotation = false
-        if let window = view.window, view.bounds.size != window.bounds.size {
-            view.frame = window.bounds
-        }
-        UIView.performWithoutAnimation {
-            // 容器回到铺满（回正过程中可能仍处于 frame 模式或被旧尺寸冻住）
-            self.attachContainerConstraints()
-            self.playerContainerView.frame = self.view.bounds
-            self.view.layoutIfNeeded()
-        }
+        syncGeometryToWindow()
+        containerDidResize()
         containerDidResize()
         onBeginExitShrink? { [weak self] in
             self?.requestPortraitAfterShrink()
@@ -464,6 +468,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 进场起点重算：转屏后需要按新的几何重新取原 cell 的位置
     /// （对应参考项目 rotate 之后的 updateFullscreenContainerFrame）
     var entrySourceRectProvider: (() -> CGRect)?
+    /// 进场展开前请浮层把容器与内容页 view 同步到 window.bounds
+    /// （容器不在本页手里，不显式同步就会用旋转前的旧尺寸）
+    var onSyncHostGeometry: (() -> Void)?
 
     /// 进场准备：容器摘掉四边约束、切到 frame 模式，并摆到本页坐标里的起点矩形
     func prepareEntry(from sourceRect: CGRect) {
@@ -549,10 +556,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         return scene.interfaceOrientation == .landscapeLeft || scene.interfaceOrientation == .landscapeRight
     }
 
+    /// 进场展开前的几何就绪判定：场景已是横向 **且** window 尺寸也已是横向。
+    /// 只看 `interfaceOrientation` 会在布局完成前就返回 true，起点矩形仍按竖屏几何算。
+    private var isEntryGeometryReady: Bool {
+        guard isSceneLandscape else { return false }
+        guard let window = view.window else { return true }
+        return window.bounds.width >= window.bounds.height
+    }
+
     /// 主动等待转屏完成（先到先得，最长约 600ms，与参考项目同口径）
     private func waitForLandscape(remaining: Int) {
         guard pendingEntryAfterRotation else { return }
-        if isSceneLandscape || remaining <= 0 {
+        if isEntryGeometryReady || remaining <= 0 {
             finishPendingEntry()
             return
         }
@@ -566,6 +581,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private func finishPendingEntry() {
         guard pendingEntryAfterRotation else { return }
         pendingEntryAfterRotation = false
+        // 先把容器与内容页 view 对齐到当前 window 几何，再重取起点
+        onSyncHostGeometry?()
         // 窗口刚建好时 rootVC 的 view 可能还停留在旧尺寸：先把几何对齐到 window，
         // 否则起点矩形会按旧 bounds 换算，容器尺寸/坐标全错（真机上表现为画面缩小且侧转）
         if let window = view.window, view.bounds.size != window.bounds.size {
@@ -576,6 +593,22 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         }
         containerDidResize()
         runEntry()
+    }
+
+    /// 按当前 window 几何强制同步本页与播放器容器的 frame。
+    ///
+    /// 不依赖 `autoresizingMask`：容器挂在 window 上，窗口 bounds 变化后子视图的自动拉伸
+    /// 与"方向已翻转"之间存在时间差，收缩若在差内开始就会用旧的横屏尺寸。
+    func syncGeometryToWindow() {
+        guard let window = view.window else { return }
+        UIView.performWithoutAnimation {
+            if view.bounds.size != window.bounds.size {
+                view.frame = window.bounds
+            }
+            attachContainerConstraints()
+            playerContainerView.frame = view.bounds
+            view.layoutIfNeeded()
+        }
     }
 
     /// 摘掉容器的四边约束，切到 frame 模式

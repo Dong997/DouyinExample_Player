@@ -102,6 +102,16 @@ final class FullscreenOverlayController {
         contentVC.onFinishExit = { [weak self] in
             self?.finishExitAfterAlign()
         }
+        // 进场展开前：容器与内容页 view 同步到 window.bounds（不依赖 autoresizing）
+        contentVC.onSyncHostGeometry = { [weak self, weak contentVC] in
+            guard let self, let window = self.hostWindow, let container = self.containerView else { return }
+            UIView.performWithoutAnimation {
+                container.frame = window.bounds
+                contentVC?.view.frame = container.bounds
+                container.layoutIfNeeded()
+                contentVC?.view.layoutIfNeeded()
+            }
+        }
 
         let container = UIView(frame: window.bounds)
         container.backgroundColor = .black
@@ -169,6 +179,18 @@ final class FullscreenOverlayController {
             completion()
             return
         }
+        // 收缩前把三层几何一次性对齐到 window.bounds（不依赖 autoresizing）：
+        // 容器 → 内容页 view → 播放器容器，然后再算目标卡片矩形。
+        if let window = hostWindow, let container = containerView {
+            UIView.performWithoutAnimation {
+                container.frame = window.bounds
+                content.view.frame = container.bounds
+                container.layoutIfNeeded()
+                content.view.layoutIfNeeded()
+            }
+            AppLog.ui.info("Fullscreen exit geometry synced: window=\(window.bounds.dyLogString, privacy: .public), container=\(container.frame.dyLogString, privacy: .public), content=\(content.view.frame.dyLogString, privacy: .public)")
+        }
+        content.syncGeometryToWindow()
         isDismissing = true
         guard let rect = exitTargetRect(in: content), content.hasAttachedPlayerView else {
             content.runFadeExit { [weak self] in
