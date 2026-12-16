@@ -399,6 +399,35 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         onFinishExit?()
     }
 
+    /// 通知系统重新读取本页的方向声明。
+    /// `setNeedsUpdateOfSupportedInterfaceOrientations()` 是 iOS 16+ API，
+    /// 低版本退化为 `attemptRotationToDeviceOrientation()`（本项目最低支持 15.6）。
+    private func refreshInterfaceOrientations() {
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+        } else {
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
+    /// 当前是否竖屏布局
+    private var isPortraitLayout: Bool {
+        return view.bounds.height >= view.bounds.width
+    }
+
+    /// 刷新状态栏显隐/样式。
+    /// 有转场协调器时把刷新放进动画块，让状态栏与转场同步；没有（浮层不是 present 出来的）
+    /// 就直接刷新，避免"先按旧状态画一帧再跳变"。
+    private func updateStatusBarAppearance() {
+        guard let coordinator = transitionCoordinator else {
+            setNeedsStatusBarAppearanceUpdate()
+            return
+        }
+        UIView.animate(withDuration: coordinator.transitionDuration) {
+            self.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+
     private func performDismiss() {
         guard !hasDismissed else { return }
         hasDismissed = true
