@@ -528,8 +528,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             self.finishPendingEntry()
         }
         // 关键：不能只依赖 viewWillTransition。
-        // iOS 26 上给"刚创建并刚显示的独立 window"做几何更新时，rootViewController 不一定会收到
-        // viewWillTransition(to:with:)，容器就会永远停在进场起点（画面缩在左上角、其余全黑）。
+        // 几何更新后宿主控制器不一定收到 viewWillTransition(to:with:)，
+        // 容器就会永远停在进场起点（画面缩在左上角、其余全黑）。
         // 参考项目 AlloyPlayer 的 InterfaceOrientationCoordinator 同样不信任转场回调，
         // 而是用 waitForOrientation 主动等场景方向真正变成目标值（20ms × 30 上限）。
         waitForLandscape(remaining: 30)

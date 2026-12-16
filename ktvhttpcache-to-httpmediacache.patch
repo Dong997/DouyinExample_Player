@@ -1,40 +1,395 @@
-diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index da6e401..5e18c2b 100644
---- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-+++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -399,6 +399,35 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-         onFinishExit?()
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
+index e4e640c..c7819c5 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
+@@ -4,18 +4,15 @@
+ //
+ import UIKit
+ 
+-/// 全屏浮层控制器：用独立 `UIWindow` 承载真实播放器视图，替代原先的 present 独立页。
++/// 全屏浮层控制器：把播放器容器挂在**当前 scene 的 key window** 上（与参考项目一致），
++/// 不新建 UIWindow，转屏由宿主 window 走系统标准转场动画。
+ ///
+-/// 选型说明：独立 window（`windowLevel = .normal + 1`）而不是把容器挂到 key window 上：
+-/// - 独立 window 天然盖住导航栈与所有 present 层，不需要和导航栏 / tab bar / alert 抢 z-order；
+-/// - 收起时整窗隐藏即可，key window 的视图树里零残留，不会出现"容器忘了摘"；
+-/// - `rootViewController` 让全屏页继续以 VC 身份参与方向与状态栏决策，
+-///   `PlayerOrientationGate`（App 级）∩ 页面 `supportedInterfaceOrientations` 的交集规则原样保留；
+-///   挂 key window 只能靠子视图 + 伪 VC，方向声明会退化成 App 级一把抓；
+-/// - 多 Scene：window 用 `sourceView.window?.windowScene` 构造，不读 `UIApplication.keyWindow`。
++/// 为什么不再用独立 window：
++/// 二级 window 上的 `requestGeometryUpdate` 没有系统转场动画，画面是"硬翻"，
++/// 无论先转后缩还是先缩后转都会突兀；参考项目的容器就挂在宿主 window 上，转屏是标准动画。
+ ///
+-/// 转场：进出都是**真实视图形变**（`playerContainerView` 的 transform），零快照。
+-/// `AVPlayerLayer` 的画面由独立合成层提供，`snapshotView` 拍不到，用快照必然出黑块。
++/// 层级（与参考项目一致）：window → 根视图 → 全屏容器（最高层）→ 内容页 view。
++/// 状态栏 / Home Indicator 由内容页以**子控制器**身份声明，宿主页负责转发。
+ @MainActor
+ final class FullscreenOverlayController {
+ 
+@@ -26,18 +23,20 @@ final class FullscreenOverlayController {
+     /// 方向闸门（与 AppDelegate 共用同一实例）
+     private let orientationGate: PlayerOrientationGate
+ 
+-    /// 浮层窗口：存在即代表处于全屏（重复进入的守卫）
+-    private var overlayWindow: UIWindow?
++    /// 全屏容器（挂在 key window 根视图的最高层）
++    private weak var containerView: UIView?
+     /// 浮层内容页
+     private var content: FullscreenVideoViewController?
+-    /// 原始小窗视图（弱引用：cell 被回收时自动失效，转场退回淡出）
++    /// 宿主控制器（容器与内容页的 parent，用于状态栏转发）
++    private weak var hostViewController: UIViewController?
++    /// 宿主 window（转屏请求发在它的 scene 上）
++    private weak var hostWindow: UIWindow?
++    /// 原始小窗视图（弱引用：cell 被回收时自动失效，退化为淡出）
+     private weak var originView: UIView?
+     /// 退出完成后的回调（通知列表恢复状态、把画面迁回 cell）
+     private var onDismiss: (() -> Void)?
+     /// 退出动画进行中，防重入
+     private var isDismissing = false
+-    /// 宿主场景（浮层与列表同 scene），收窗之后用它把方向请求回竖屏
+-    private weak var hostScene: UIWindowScene?
+ 
+     init(
+         configuration: PlayerKitConfiguration,
+@@ -51,22 +50,16 @@ final class FullscreenOverlayController {
+ 
+     /// 是否正在全屏
+     var isPresenting: Bool {
+-        overlayWindow != nil
++        containerView != nil
      }
  
-+    /// 通知系统重新读取本页的方向声明。
-+    /// `setNeedsUpdateOfSupportedInterfaceOrientations()` 是 iOS 16+ API，
-+    /// 低版本退化为 `attemptRotationToDeviceOrientation()`（本项目最低支持 15.6）。
-+    private func refreshInterfaceOrientations() {
+     // MARK: - 进入
+ 
+     /// 进入全屏浮层。
+     ///
+-    /// 时序：开闸门 → 建窗 → 强制加载内容页（`playVideo()` 把真实播放器视图迁进容器）→
+-    /// 起点形变 → 显示窗口 → 动画到全屏。
+-    /// - Parameters:
+-    ///   - videoURL: 视频地址
+-    ///   - currentTime: 进入时的播放进度
+-    ///   - aspectRatio: 宽高比（决定是否强制横屏）
+-    ///   - player: 播放器会话
+-    ///   - originView: 原始小窗视图（转场起点，同时也是退出时的落点）
+-    ///   - onDismiss: 退出完成回调
++    /// 时序（对齐参考项目）：开闸门 → 把容器加到宿主 window 最高层、内容页作为子控制器迁入
++    /// （`playVideo()` → `playWithCache(in:)` → `updateContainer`，真实播放器视图迁移，AVPlayerLayer 不中断）
++    /// → 容器脱离约束摆到原小窗位置 → （强制横屏时先转屏）→ frame 展开 → 装回约束。
+     func present(
+         videoURL: URL,
+         currentTime: TimeInterval,
+@@ -75,19 +68,15 @@ final class FullscreenOverlayController {
+         originView: UIView,
+         onDismiss: @escaping () -> Void
+     ) {
+-        // 重复进入守卫：已有一层浮层时直接返回（等价于参考项目的 isTransitioningFullscreen）
+-        guard overlayWindow == nil, !isDismissing else { return }
+-        // 多 Scene：从来源视图所在的 scene 建窗，拿不到就放弃进入（不能瞎猜 key window）
+-        guard let scene = originView.window?.windowScene else {
+-            AppLog.ui.error("Fullscreen overlay skipped: origin view has no windowScene")
++        guard containerView == nil, !isDismissing else { return }
++        // 宿主：originView 所在的 key window（多 Scene 安全，不读 UIApplication.keyWindow）
++        guard let window = containerHostWindow(for: originView),
++              let host = window.rootViewController else {
++            AppLog.ui.error("Fullscreen overlay skipped: no key window for origin view")
+             return
+         }
+-
+-        let forcesLandscape = configuration.ui.shouldForceLandscape(aspectRatio: aspectRatio)
+-        let mask: UIInterfaceOrientationMask = forcesLandscape ? .landscape : .allButUpsideDown
+-
+-        // 闸门必须先放开，且与内容页将要声明的范围同源（App 级 ∩ 页面声明不能为空）
+-        orientationGate.enterFullscreen(orientationMask: mask)
++        // 显示在栈顶控制器上：既保证最高层，也保证状态栏转发链最短
++        let parent = host.dy_topVisibleViewController
+ 
+         let contentVC = FullscreenVideoViewController(
+             videoURL: videoURL,
+@@ -101,8 +90,7 @@ final class FullscreenOverlayController {
+         contentVC.onRequestClose = { [weak self] in
+             self?.dismiss(animated: true)
+         }
+-        // 横屏退出：阶段一（收缩）由浮层执行，阶段二（回正）由全屏页执行，
+-        // 阶段三（对齐 + 淡出 + 迁移 + 收窗）再回到浮层
++        // 横屏退出：阶段一（收缩）由浮层执行，阶段二（交接）由全屏页触发
+         contentVC.onBeginExitShrink = { [weak self] completion in
+             self?.beginExitShrink(completion: completion)
+         }
+@@ -110,58 +98,54 @@ final class FullscreenOverlayController {
+             self?.finishExitAfterAlign()
+         }
+ 
+-        let window = UIWindow(windowScene: scene)
+-        window.windowLevel = .normal + 1
+-        window.backgroundColor = .black
+-        window.rootViewController = contentVC
++        let container = UIView(frame: window.bounds)
++        container.backgroundColor = .black
++        container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+ 
+-        self.originView = originView
+-        self.hostScene = scene
++        // 内容页作为子控制器：状态栏 / Home Indicator 由它声明，宿主页转发
++        parent.addChild(contentVC)
++        container.addSubview(contentVC.view)
++        contentVC.view.frame = container.bounds
++        contentVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        contentVC.didMove(toParent: parent)
++
++        parent.view.addSubview(container)
++        container.frame = parent.view.bounds
++        parent.view.bringSubviewToFront(container)
++
++        self.containerView = container
+         self.content = contentVC
++        self.hostViewController = parent
++        self.hostWindow = window
++        self.originView = originView
+         self.onDismiss = onDismiss
+-        self.overlayWindow = window
++        (parent as? FullscreenStatusBarHosting)?.fullscreenStatusBarChild = contentVC
++        parent.setNeedsStatusBarAppearanceUpdate()
+ 
+-        // 强制加载视图：viewDidLoad → playVideo() → playWithCache(in:) → updateContainer，
+-        // 播放器视图以**真实视图**迁入容器，AVPlayerLayer 不重建、播放不中断。
++        // 强制加载并完成播放器视图迁移（真实视图，播放不中断）
+         contentVC.loadViewIfNeeded()
+-        contentVC.view.frame = window.bounds
+-        contentVC.view.layoutIfNeeded()
+-
+-        // 对齐 AlloyPlayer 的进入次序：先把播放器视图摆到原小窗位置（frame 模式），
+-        // 再显示窗口，再（必要时先转屏）展开。
+-        // 起点在转屏后需要按新几何重算一次（参考项目 rotate 之后的 updateFullscreenContainerFrame）
+-        contentVC.entrySourceRectProvider = { [weak self] in
+-            guard let self, let content = self.content, let origin = self.originView else { return .zero }
+-            return self.screenRect(of: origin, in: content.view)
+-        }
++        // 与参考项目一致：先摆到原小窗位置（frame 模式），再展开
+         let startRect = screenRect(of: originView, in: contentVC.view)
+         contentVC.prepareEntry(from: startRect)
+-        window.isHidden = false
+-        // 跟随设备：直接展开；强制横屏：先 requestGeometryUpdate 转屏，
+-        // 等 viewWillTransition 真实回调到了再展开（旋转与展开并行会导致"旋转后又从小变大"）
++        // 跟随设备：直接展开；强制横屏：先转屏，等真实回调到了再展开
+         contentVC.requestEntryLandscape()
+     }
+ 
+     // MARK: - 退出
+ 
+-    /// 退出全屏浮层。
+-    ///
+-    /// 触发方是全屏页（点击关闭 / 系统中断），这里只负责"形变 → 迁回 → 收窗"这一段。
+-    /// 方向回正由全屏页在 `beginExit()` 里完成，并且在真正回正之后才调到这里。
++    /// 退出全屏浮层（竖屏路径：无旋转阶段，直接收缩或淡出）
+     func dismiss(animated: Bool) {
+-        guard overlayWindow != nil, content != nil, !isDismissing else { return }
++        guard containerView != nil, let content, !isDismissing else { return }
+         isDismissing = true
+-        guard animated, let content else {
++        guard animated else {
+             closeOverlay()
+             return
+         }
+         if let rect = exitTargetRect(in: content), content.hasAttachedPlayerView {
+-            // 竖屏退出：来源 cell 仍可见且播放器视图在容器里 → 真实视图形变
+             content.runExit(to: rect) { [weak self] in
+                 self?.closeOverlay()
+             }
+         } else {
+-            // 来源不可用 / 没有播放器视图：整页淡出，不做空缩放
+             content.runFadeExit { [weak self] in
+                 self?.closeOverlay()
+             }
+@@ -169,8 +153,7 @@ final class FullscreenOverlayController {
+     }
+ 
+     /// 横屏退出的阶段一：仍在横屏时把画面等比缩到目标卡片（背景与控制层一起淡出）。
+-    /// 目标矩形用屏幕坐标中转换算，横屏坐标系里宽高自然是互换的，
+-    /// 转回竖屏后与卡片实际大小一致，不会出现"转完再跳一下"。
++    /// 目标矩形用屏幕坐标中转换算，横屏坐标系里宽高自然互换，转回竖屏后与卡片一致。
+     private func beginExitShrink(completion: @escaping () -> Void) {
+         guard let content, !isDismissing else {
+             completion()
+@@ -178,7 +161,6 @@ final class FullscreenOverlayController {
+         }
+         isDismissing = true
+         guard let rect = exitTargetRect(in: content), content.hasAttachedPlayerView else {
+-            // 前置条件不满足：直接淡出收尾，不做收缩
+             content.runFadeExit { [weak self] in
+                 self?.closeOverlay()
+             }
+@@ -187,9 +169,7 @@ final class FullscreenOverlayController {
+         content.runExit(to: rect) { completion() }
+     }
+ 
+-    /// 横屏退出的阶段三：收缩完成后把画面交接出去，然后再回正。
+-    /// 顺序：无动画对齐到当前（横屏）cell 矩形 → 迁回播放器视图 + 收窗 → 请求场景回竖屏。
+-    /// 这样整窗旋转发生时，屏幕上已经没有浮层卡片，列表自己转回竖屏（与参考项目"宿主自己跟随旋转"的观感一致）。
++    /// 横屏退出的阶段二：收缩完成后交接出去，再让宿主 window 走系统转场回正。
+     private func finishExitAfterAlign() {
+         guard let content else {
+             closeOverlay()
+@@ -201,19 +181,6 @@ final class FullscreenOverlayController {
+         closeOverlay()
+     }
+ 
+-    /// 收窗之后再回正：此时画面上只剩列表，旋转不再带着播放器卡片一起翻
+-    private func requestPortraitAfterClose() {
+-        guard let scene = hostScene else { return }
+-        if scene.interfaceOrientation == .portrait { return }
+-        if #available(iOS 16.0, *) {
+-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+-                AppLog.ui.error("Fullscreen exit rotate failed: \(String(describing: error), privacy: .public)")
+-            }
+-        } else {
+-            UIViewController.attemptRotationToDeviceOrientation()
+-        }
+-    }
+-
+     /// 退出几何动画的前置条件：来源视图仍在 window、目标矩形有效、播放器视图确实在容器里
+     private func exitTargetRect(in content: FullscreenVideoViewController) -> CGRect? {
+         guard let originView, originView.window != nil, !originView.bounds.isEmpty else { return nil }
+@@ -222,37 +189,92 @@ final class FullscreenOverlayController {
+         return rect
+     }
+ 
+-    /// 迁移播放器视图回原 cell、收窗、复位闸门：所有退出路径的统一收尾
++    /// 迁移播放器视图回原 cell、移除容器、复位闸门与状态栏宿主：所有退出路径的统一收尾
+     private func closeOverlay() {
+-        guard let window = overlayWindow else {
++        guard let container = containerView else {
+             isDismissing = false
+             return
+         }
+-        // 关键顺序：先把画面迁回原 cell 并恢复约束，再收窗口。
+-        // 迁移在同一 runloop 内完成且浮层仍覆盖着落点，中间不存在"两边都没有画面"的帧。
++        // 关键顺序：先把画面迁回原 cell 并恢复约束，再移除容器，中间不存在"两边都没有画面"的帧
+         content?.restorePlaybackAfterExit()
+         let callback = onDismiss
+         onDismiss = nil
+         callback?()
+-        window.isHidden = true
+-        window.rootViewController = nil
+-        overlayWindow = nil
++
++        let parent = hostViewController
++        content?.willMove(toParent: nil)
++        content?.view.removeFromSuperview()
++        content?.removeFromParent()
++        container.removeFromSuperview()
++
++        (parent as? FullscreenStatusBarHosting)?.fullscreenStatusBarChild = nil
++        parent?.setNeedsStatusBarAppearanceUpdate()
++
+         content = nil
++        containerView = nil
++        hostViewController = nil
++        originView = nil
+         isDismissing = false
+         // 兜底：任何路径退出都要收闸门（正常路径已在全屏页里收过，这里幂等）
+         orientationGate.exitFullscreen()
+-        // 收窗之后再回正：画面上只剩列表，旋转不会带着播放器卡片一起翻
++        // 收层之后再回正：此时屏幕上只剩列表，旋转由宿主 window 走系统标准转场
+         requestPortraitAfterClose()
+     }
+ 
+-    // MARK: - 坐标换算
++    /// 收层之后把方向请求回竖屏（宿主 window 的 scene，系统标准转场动画）
++    private func requestPortraitAfterClose() {
++        guard let scene = hostWindow?.windowScene else { return }
++        if scene.interfaceOrientation == .portrait { return }
 +        if #available(iOS 16.0, *) {
-+            setNeedsUpdateOfSupportedInterfaceOrientations()
++            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
++                AppLog.ui.error("Fullscreen exit rotate failed: \(String(describing: error), privacy: .public)")
++            }
 +        } else {
 +            UIViewController.attemptRotationToDeviceOrientation()
 +        }
 +    }
 +
-+    /// 当前是否竖屏布局
-+    private var isPortraitLayout: Bool {
-+        return view.bounds.height >= view.bounds.width
++    // MARK: - 宿主与坐标
+ 
+-    /// 把 `view` 的 bounds 换算到 `target` 的坐标系。
+-    ///
+-    /// 用屏幕坐标中转：来源与目标可能分属两个 window（列表在主 window，浮层在独立 window），
+-    /// 直接跨 window `convert(_:to:)` 会得到不可靠结果。
++    /// 取 originView 所在 scene 的 key window（不新建 window，也不读废弃的 UIApplication.keyWindow）
++    private func containerHostWindow(for originView: UIView) -> UIWindow? {
++        if let window = originView.window, window.isKeyWindow {
++            return window
++        }
++        guard let scene = originView.window?.windowScene else { return nil }
++        if let key = scene.windows.first(where: { $0.isKeyWindow }) {
++            return key
++        }
++        // 兜底：scene 里层级最高的普通 window（不含 alert 等系统层）
++        return scene.windows.filter { $0.windowLevel == .normal }.first ?? scene.windows.first
 +    }
 +
-+    /// 刷新状态栏显隐/样式。
-+    /// 有转场协调器时把刷新放进动画块，让状态栏与转场同步；没有（浮层不是 present 出来的）
-+    /// 就直接刷新，避免"先按旧状态画一帧再跳变"。
-+    private func updateStatusBarAppearance() {
-+        guard let coordinator = transitionCoordinator else {
-+            setNeedsStatusBarAppearanceUpdate()
-+            return
-+        }
-+        UIView.animate(withDuration: coordinator.transitionDuration) {
-+            self.setNeedsStatusBarAppearanceUpdate()
-+        }
-+    }
++    /// 把 `view` 的 bounds 换算到 `target` 的坐标系（同 window 内直接转换，跨层用屏幕坐标中转）
+     private func screenRect(of view: UIView, in target: UIView) -> CGRect {
+         let screenRect = view.convert(view.bounds, to: nil)
+         return target.convert(screenRect, from: nil)
+     }
+ }
 +
-     private func performDismiss() {
-         guard !hasDismissed else { return }
-         hasDismissed = true
++/// 全屏内容页需要宿主页转发状态栏 / Home Indicator 偏好。
++/// 宿主页（`HomeViewController`）实现该协议即可，不需要全屏模块反向依赖具体页面类型。
++@MainActor
++protocol FullscreenStatusBarHosting: AnyObject {
++    var fullscreenStatusBarChild: UIViewController? { get set }
++}
++
++extension UIViewController {
++    /// 沿着 presented / navigation / tabBar 找到当前真正可见的控制器
++    var dy_topVisibleViewController: UIViewController {
++        if let presented = presentedViewController {
++            return presented.dy_topVisibleViewController
++        }
++        if let nav = self as? UINavigationController, let top = nav.topViewController {
++            return top.dy_topVisibleViewController
++        }
++        if let tab = self as? UITabBarController, let selected = tab.selectedViewController {
++            return selected.dy_topVisibleViewController
++        }
++        return self
++    }
++}
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+index 5e18c2b..4cfdea2 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+@@ -528,8 +528,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+             self.finishPendingEntry()
+         }
+         // 关键：不能只依赖 viewWillTransition。
+-        // iOS 26 上给"刚创建并刚显示的独立 window"做几何更新时，rootViewController 不一定会收到
+-        // viewWillTransition(to:with:)，容器就会永远停在进场起点（画面缩在左上角、其余全黑）。
++        // 几何更新后宿主控制器不一定收到 viewWillTransition(to:with:)，
++        // 容器就会永远停在进场起点（画面缩在左上角、其余全黑）。
+         // 参考项目 AlloyPlayer 的 InterfaceOrientationCoordinator 同样不信任转场回调，
+         // 而是用 waitForOrientation 主动等场景方向真正变成目标值（20ms × 30 上限）。
+         waitForLandscape(remaining: 30)
+diff --git a/DouyinVideoExample/Controllers/HomeViewController.swift b/DouyinVideoExample/Controllers/HomeViewController.swift
+index e5f28ca..d0a2284 100644
+--- a/DouyinVideoExample/Controllers/HomeViewController.swift
++++ b/DouyinVideoExample/Controllers/HomeViewController.swift
+@@ -9,7 +9,14 @@ import Combine
+ /// 3. 将用户交互转发给 ViewModel
+ /// 4. 订阅 ViewModel 的 Published 属性驱动 UI 更新
+ /// 5. 通过 Coordinator 处理导航（不直接 push/present）
+-class HomeViewController: UIViewController, DYOrientationConfigurable {
++class HomeViewController: UIViewController, DYOrientationConfigurable, FullscreenStatusBarHosting {
++    /// 全屏浮层的内容页：全屏期间由它声明状态栏与 Home Indicator 偏好
++    weak var fullscreenStatusBarChild: UIViewController?
++    /// 状态栏 / Home Indicator 转发给全屏子控制器；没有子控制器时返回 nil，保持本页默认行为
++    override var childForStatusBarHidden: UIViewController? { fullscreenStatusBarChild }
++    override var childForStatusBarStyle: UIViewController? { fullscreenStatusBarChild }
++    override var childForHomeIndicatorAutoHidden: UIViewController? { fullscreenStatusBarChild }
++
+ 
+     #if DEBUG
+     /// 调试缓存问题时可临时打开；默认保留磁盘缓存，避免抵消预加载收益。

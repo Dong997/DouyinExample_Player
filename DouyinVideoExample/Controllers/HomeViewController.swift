@@ -9,7 +9,14 @@ import Combine
 /// 3. 将用户交互转发给 ViewModel
 /// 4. 订阅 ViewModel 的 Published 属性驱动 UI 更新
 /// 5. 通过 Coordinator 处理导航（不直接 push/present）
-class HomeViewController: UIViewController, DYOrientationConfigurable {
+class HomeViewController: UIViewController, DYOrientationConfigurable, FullscreenStatusBarHosting {
+    /// 全屏浮层的内容页：全屏期间由它声明状态栏与 Home Indicator 偏好
+    weak var fullscreenStatusBarChild: UIViewController?
+    /// 状态栏 / Home Indicator 转发给全屏子控制器；没有子控制器时返回 nil，保持本页默认行为
+    override var childForStatusBarHidden: UIViewController? { fullscreenStatusBarChild }
+    override var childForStatusBarStyle: UIViewController? { fullscreenStatusBarChild }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { fullscreenStatusBarChild }
+
 
     #if DEBUG
     /// 调试缓存问题时可临时打开；默认保留磁盘缓存，避免抵消预加载收益。
