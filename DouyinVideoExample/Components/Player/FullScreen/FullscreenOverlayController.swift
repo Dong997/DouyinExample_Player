@@ -28,8 +28,6 @@ final class FullscreenOverlayController {
     private weak var containerView: UIView?
     /// 浮层内容页
     private var content: FullscreenVideoViewController?
-    /// 宿主控制器（容器与内容页的 parent，用于状态栏转发）
-    private weak var hostViewController: UIViewController?
     /// 宿主 window（转屏请求发在它的 scene 上）
     private weak var hostWindow: UIWindow?
     /// 原始小窗视图（弱引用：cell 被回收时自动失效，退化为淡出）
@@ -76,13 +74,10 @@ final class FullscreenOverlayController {
         guard containerView == nil, !isDismissing else { return }
         // 宿主：originView 所在的 key window（多 Scene 安全，不读 UIApplication.keyWindow）
         guard let window = containerHostWindow(for: originView),
-              let host = window.rootViewController else {
+              window.rootViewController != nil else {
             AppLog.ui.error("Fullscreen overlay skipped: no key window for origin view")
             return
         }
-        // 显示在栈顶控制器上：既保证最高层，也保证状态栏转发链最短
-        let parent = host.dy_topVisibleViewController
-
         let contentVC = FullscreenVideoViewController(
             videoURL: videoURL,
             currentTime: currentTime,
@@ -103,34 +98,36 @@ final class FullscreenOverlayController {
             self?.finishExitAfterAlign()
         }
 
-        let container = UIView(frame: window.bounds)
+        self.containerView = UIView(frame: window.bounds)
+        guard let container = containerView else { return }
         container.backgroundColor = .black
         container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.frame = window.bounds
 
-        // 内容页作为子控制器：状态栏 / Home Indicator 由它声明，宿主页转发
-        parent.addChild(contentVC)
-        container.addSubview(contentVC.view)
-        contentVC.view.frame = container.bounds
-        contentVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        contentVC.didMove(toParent: parent)
-
-        parent.view.addSubview(container)
-        container.frame = parent.view.bounds
-        parent.view.bringSubviewToFront(container)
-
-        self.containerView = container
         self.content = contentVC
-        self.hostViewController = parent
         self.hostWindow = window
         self.originView = originView
         self.onDismiss = onDismiss
-        // 全屏期间观察设备方向：转回竖屏自动退出（列表页不观察，保证锁竖屏）
-        startObservingDeviceOrientation()
-        (parent as? FullscreenStatusBarHosting)?.fullscreenStatusBarChild = contentVC
-        parent.setNeedsStatusBarAppearanceUpdate()
 
         // 强制加载并完成播放器视图迁移（真实视图，播放不中断）
         contentVC.loadViewIfNeeded()
+        contentVC.view.frame = container.bounds
+        contentVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(contentVC.view)
+
+        // 与参考项目一致：容器直接加到宿主 window 上（不是子控制器），置顶
+        window.addSubview(container)
+        window.bringSubviewToFront(container)
+
+        // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动
+        contentVC.didAttachToWindow()
+        // 状态栏与 Home Indicator 由根控制器按闸门状态重新查询
+        window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        window.rootViewController?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+
+        // 全屏期间观察设备方向：转回竖屏自动退出（列表页不观察，保证锁竖屏）
+        startObservingDeviceOrientation()
+
         // 与参考项目一致：先摆到原小窗位置（frame 模式），再展开
         let startRect = screenRect(of: originView, in: contentVC.view)
         contentVC.prepareEntry(from: startRect)
@@ -208,18 +205,14 @@ final class FullscreenOverlayController {
         onDismiss = nil
         callback?()
 
-        let parent = hostViewController
-        content?.willMove(toParent: nil)
         content?.view.removeFromSuperview()
-        content?.removeFromParent()
         container.removeFromSuperview()
-
-        (parent as? FullscreenStatusBarHosting)?.fullscreenStatusBarChild = nil
-        parent?.setNeedsStatusBarAppearanceUpdate()
+        // 状态栏 / Home Indicator 交回列表页（按闸门状态重新查询）
+        hostWindow?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        hostWindow?.rootViewController?.setNeedsUpdateOfHomeIndicatorAutoHidden()
 
         content = nil
         containerView = nil
-        hostViewController = nil
         originView = nil
         isDismissing = false
         stopObservingDeviceOrientation()
@@ -282,13 +275,6 @@ final class FullscreenOverlayController {
         let screenRect = view.convert(view.bounds, to: nil)
         return target.convert(screenRect, from: nil)
     }
-}
-
-/// 全屏内容页需要宿主页转发状态栏 / Home Indicator 偏好。
-/// 宿主页（`HomeViewController`）实现该协议即可，不需要全屏模块反向依赖具体页面类型。
-@MainActor
-protocol FullscreenStatusBarHosting: AnyObject {
-    var fullscreenStatusBarChild: UIViewController? { get set }
 }
 
 extension UIViewController {

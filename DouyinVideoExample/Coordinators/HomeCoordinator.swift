@@ -44,6 +44,8 @@ class HomeCoordinator: Coordinator {
             videoCache: videoCache,
             configuration: configuration
         )
+        // 状态栏 / Home Indicator 由列表页按闸门状态声明，这里把同一个闸门实例交给它
+        homeVC.orientationGate = orientationGate
         homeVC.coordinator = self
         navigationController.viewControllers = [homeVC]
     }

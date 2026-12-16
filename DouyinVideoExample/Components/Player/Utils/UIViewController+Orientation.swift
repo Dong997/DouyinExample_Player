@@ -45,4 +45,8 @@ class DYOrientationNavigationController: UINavigationController {
     override var childForStatusBarStyle: UIViewController? {
         topViewController
     }
+
+    override var childForHomeIndicatorAutoHidden: UIViewController? {
+        topViewController
+    }
 }

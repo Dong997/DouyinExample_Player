@@ -208,17 +208,12 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         playVideo()
     }
 
-    /// 全屏期间才允许横屏；方向范围由「强制横屏」配置决定，进入时不强行转屏
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
+    /// 内容页已挂到宿主 window（不再是子控制器，VC 生命周期回调不会触发）：
+    /// 进入时的初始化统一由浮层在这里驱动。
+    func didAttachToWindow() {
         orientationGate.enterFullscreen(orientationMask: fullscreenOrientations)
         refreshInterfaceOrientations()
-        updateStatusBarAppearance()
-        updateCloseButtonLayout()
-    }
-    
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
+
         // 诊断：确认构建产物里的方向声明与闸门状态。
         // 若 plistOrientations 只有 Portrait，说明构建设置覆盖了 Info.plist（会导致无法横屏）。
         // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
@@ -230,62 +225,21 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         let declared = supportedInterfaceOrientations.rawValue
         let forceLandscape = forcesLandscape
         AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(gateActive, privacy: .public), declared=\(declared, privacy: .public), forceLandscape=\(forceLandscape, privacy: .public)")
-        // 二次声明：浮层 window 显示后窗口才真正可用，这里再触发一次方向刷新
-        refreshInterfaceOrientations()
-        // 强制横屏的转屏不再在这里发起：由浮层在"进场前"调 requestEntryLandscape()，
-        // 保证"先转屏、再展开"的次序（与 AlloyPlayer 一致）
+
         updateCloseButtonLayout()
         showControls(animated: false)
         scheduleControlsAutoHide()
     }
 
-    /// 任何退出路径（正常 dismiss / 被外部移除）都要复位闸门
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        if isBeingDismissed || isMovingFromParent {
-            orientationGate.exitFullscreen()
-            refreshInterfaceOrientations()
-        }
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
+    /// 宿主 window 尺寸 / 安全区变化后（旋转完成、状态栏显隐）重排控件。
+    ///
+    /// 不再依赖 `viewWillTransition` / `viewDidLayoutSubviews` / `viewSafeAreaInsetsDidChange`：
+    /// 内容页的 view 只作为普通子视图挂在容器里，不在 VC 层级中，这些回调不会触发。
+    /// 改由浮层在轮询确认方向变化之后调用。
+    func containerDidResize() {
         updateCloseButtonLayout()
-    }
-
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        updateCloseButtonLayout()
-    }
-
-    /// 竖屏全屏 ↔ 横向全屏切换：按新安全区重排；若正在退出则回正完成后立即 dismiss
-    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
-        super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            guard let self else { return }
-            self.updateCloseButtonLayout()
-            // 诊断：确认旋转后容器真的按新 bounds 重排（期望 view/window/容器三者尺寸一致）
-            // os.Logger 插值不支持 CGSize，尺寸统一用 dyLogString 转成 "宽x高"
-            let windowSize = self.view.window?.bounds.size ?? .zero
-            AppLog.ui.info("Fullscreen transition done: target=\(size.dyLogString, privacy: .public), view=\(self.view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(self.currentOrientationMask.rawValue, privacy: .public)")
-        }
-    }
-    
-    /// 全屏播放时隐藏底部 Home Indicator（指示条）
-    override var prefersHomeIndicatorAutoHidden: Bool {
-        return true
-    }
-
-    /// 状态栏交给系统按页面决定（`UIViewControllerBasedStatusBarAppearance = YES`）：
-    /// 本页恒定隐藏，退出流程（回正 → dismiss）期间也保持隐藏，
-    /// 避免状态栏在横屏或转场中途闪一下；恢复显示由 dismiss 后露出的列表页负责。
-    override var prefersStatusBarHidden: Bool {
-        return true
-    }
-
-    /// 黑底播放页用浅色状态栏文字，避免转场瞬间出现深色文字
-    override var preferredStatusBarStyle: UIStatusBarStyle {
-        return .lightContent
+        let windowSize = view.window?.bounds.size ?? .zero
+        AppLog.ui.info("Fullscreen resize: view=\(view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(currentOrientationMask.rawValue, privacy: .public)")
     }
 
     /// 全屏期间声明本页允许的方向；退出流程一开始就只声明竖屏，保证回正不被拦住
@@ -438,6 +392,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             self.playerContainerView.frame = self.view.bounds
             self.view.layoutIfNeeded()
         }
+        containerDidResize()
         onBeginExitShrink? { [weak self] in
             self?.requestPortraitAfterShrink()
         }
@@ -481,19 +436,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 当前是否竖屏布局
     private var isPortraitLayout: Bool {
         return view.bounds.height >= view.bounds.width
-    }
-
-    /// 刷新状态栏显隐/样式。
-    /// 有转场协调器时把刷新放进动画块，让状态栏与转场同步；没有（浮层不是 present 出来的）
-    /// 就直接刷新，避免"先按旧状态画一帧再跳变"。
-    private func updateStatusBarAppearance() {
-        guard let coordinator = transitionCoordinator else {
-            setNeedsStatusBarAppearanceUpdate()
-            return
-        }
-        UIView.animate(withDuration: coordinator.transitionDuration) {
-            self.setNeedsStatusBarAppearanceUpdate()
-        }
     }
 
     private func performDismiss() {
@@ -632,6 +574,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         if let rect = entrySourceRectProvider?() {
             prepareEntry(from: rect)
         }
+        containerDidResize()
         runEntry()
     }
 

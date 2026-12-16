@@ -9,18 +9,25 @@ import Combine
 /// 3. 将用户交互转发给 ViewModel
 /// 4. 订阅 ViewModel 的 Published 属性驱动 UI 更新
 /// 5. 通过 Coordinator 处理导航（不直接 push/present）
-class HomeViewController: UIViewController, DYOrientationConfigurable, FullscreenStatusBarHosting {
+class HomeViewController: UIViewController, DYOrientationConfigurable {
     /// 全屏浮层的内容页：全屏期间由它声明状态栏与 Home Indicator 偏好
-    /// 当前全屏浮层的内容页（用于状态栏转发，也可作为"是否在全屏"的判定）
-    weak var fullscreenStatusBarChild: UIViewController?
+    /// 方向闸门（组合根 → HomeCoordinator 注入）：它的 `isFullscreenActive` 同时是
+    /// "是否处于全屏"的判定，状态栏与 Home Indicator 的显隐直接读它
+    weak var orientationGate: PlayerOrientationGate?
     /// 设备方向观察者：列表内正在播放时设备转横 → 自动进全屏（对齐参考项目规则）
     private var deviceOrientationObserver: NSObjectProtocol?
     /// 上一次设备方向，用于识别"转到横屏"这次跃迁
     private var lastDeviceOrientation: UIDeviceOrientation = .unknown
     /// 状态栏 / Home Indicator 转发给全屏子控制器；没有子控制器时返回 nil，保持本页默认行为
-    override var childForStatusBarHidden: UIViewController? { fullscreenStatusBarChild }
-    override var childForStatusBarStyle: UIViewController? { fullscreenStatusBarChild }
-    override var childForHomeIndicatorAutoHidden: UIViewController? { fullscreenStatusBarChild }
+    /// 全屏激活（浮层存在）时隐藏状态栏、用浅色样式、自动隐藏底部指示条；退出即恢复。
+    /// 状态由闸门驱动：全屏页在进入时打开闸门、退出时收闸门，浮层负责触发重查。
+    override var prefersStatusBarHidden: Bool { orientationGate?.isFullscreenActive ?? false }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        (orientationGate?.isFullscreenActive ?? false) ? .lightContent : .default
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool { orientationGate?.isFullscreenActive ?? false }
 
 
     #if DEBUG
@@ -201,7 +208,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable, Fullscree
         // 只认"转到横屏"这一次跃迁，避免同一方向反复触发
         guard orientation.isLandscape, !lastDeviceOrientation.isLandscape else { return }
         // 列表页锁竖屏的前提下，只有真正满足"列表内、非全屏、正在播放"才自动进全屏
-        guard view.window != nil, fullscreenStatusBarChild == nil else { return }
+        guard view.window != nil, !(orientationGate?.isFullscreenActive ?? false) else { return }
         guard viewModel.playerState == .playing,
               let indexPath = viewModel.currentPlayingIndexPath else { return }
         presentFullscreen(for: indexPath)
