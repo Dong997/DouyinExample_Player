@@ -35,7 +35,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private var isExiting = false
     /// 进场等待旋转完成：强制横屏时先转屏、等真实回调到了再展开
     private var pendingEntryAfterRotation = false
-    /// 退出序列已开始（收缩 → 回正 → 收尾）防重入。
+    /// 退场等待回正完成：先回正、再收缩（与参考项目一致）
+    private var pendingExitAfterRotation = false
+    /// 退出序列已开始（回正 → 收缩 → 收尾）防重入。
     /// 与 `isExiting` 分开：`isExiting` 会改变方向声明，必须等收缩结束才能置位。
     private var isExitSequenceStarted = false
     private var hasDismissed = false
@@ -250,9 +252,13 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         super.viewDidLayoutSubviews()
         updateCloseButtonLayout()
         // 兜底：几何已经变成目标方向就立刻完成进场。
-        // 独立 window 在系统转屏时未必收到 viewWillTransition，但 bounds 变化一定会走到这里。
+        // 系统转屏时宿主控制器未必收到 viewWillTransition，但 bounds 变化一定会走到这里。
         if pendingEntryAfterRotation, isSceneLandscape {
             finishPendingEntry()
+        }
+        // 退场兜底：已经回到竖屏就立刻进入收缩阶段
+        if pendingExitAfterRotation, isScenePortrait {
+            beginShrinkAfterRotation()
         }
     }
 
@@ -352,11 +358,12 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
 
     /// 退出全屏
     ///
-    /// 顺序固定（横屏退出改为"先缩后转"，避免整块画面先旋转再收缩）：
-    /// 归还长按倍速 → 收控制层 → 阶段一：窗口仍在横屏时把画面等比缩到目标卡片（背景淡出）
-    /// → 阶段二：收缩结束后才改方向声明 + 收闸门 + 请求回正（主动等待 + 布局兜底）
-    /// → 阶段三：回正完成后无动画对齐到竖屏 cell 矩形 → 淡出 → 迁回播放器 → 收窗。
-    /// 竖屏退出没有阶段二/三，直接交给浮层收缩或淡出。
+    /// 顺序固定（与参考项目 `exitFullscreen` 一致：先回正、再收缩）：
+    /// 归还长按倍速 → 收控制层 → 阶段一：改声明 + 收闸门 + 请求回正，等系统真正回正
+    /// （期间容器仍铺满、随 window bounds 变化，画面跟着系统转场动画转）
+    /// → 阶段二：竖屏几何下把容器重设为全屏尺寸，再收缩到 cell 矩形
+    /// → 阶段三：对齐 → 迁回播放器视图 → 移除容器。
+    /// 竖屏退出没有旋转阶段，直接交给浮层收缩或淡出。
     private func beginExit() {
         guard !isExitSequenceStarted, !hasDismissed else { return }
         isExitSequenceStarted = true
@@ -382,19 +389,75 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             return
         }
 
-        // 横屏退出：先缩后转。
-        // 阶段一（收缩）：窗口仍是横屏，先把画面等比缩到目标卡片大小，背景与控制层同时淡出；
-        // 收闸门与改声明必须等到收缩结束（否则系统会立刻转屏，变成"先转后缩"）。
+        // 横屏退出：**先回正、再收缩**（与参考项目 `exitFullscreen` 完全一致）。
+        // 回正期间容器仍铺满、随 window bounds 变化，画面跟着系统标准转场动画一起转。
         updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
+        requestPortraitForExit()
+    }
+
+    /// 阶段一：改声明 + 收闸门 + 请求回正，等系统真正回正完成
+    private func requestPortraitForExit() {
+        guard !pendingExitAfterRotation else { return }
+        isExiting = true
+        orientationGate.exitFullscreen()
+        refreshInterfaceOrientations()
+
+        guard #available(iOS 16.0, *) else {
+            beginShrinkAfterRotation()
+            return
+        }
+        guard let scene = view.window?.windowScene else {
+            beginShrinkAfterRotation()
+            return
+        }
+        if isScenePortrait {
+            beginShrinkAfterRotation()
+            return
+        }
+        pendingExitAfterRotation = true
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
+            self?.beginShrinkAfterRotation()
+        }
+        // 与进场同口径：主动等场景方向真的变回竖屏（20ms × 30，先到先得）
+        waitForPortraitForExit(remaining: 30)
+    }
+
+    /// 场景当前是否是竖屏
+    private var isScenePortrait: Bool {
+        guard let scene = view.window?.windowScene else { return true }
+        return scene.interfaceOrientation == .portrait || scene.interfaceOrientation == .portraitUpsideDown
+    }
+
+    private func waitForPortraitForExit(remaining: Int) {
+        guard pendingExitAfterRotation else { return }
+        if isScenePortrait || remaining <= 0 {
+            beginShrinkAfterRotation()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            self?.waitForPortraitForExit(remaining: remaining - 1)
+        }
+    }
+
+    /// 阶段二：回正完成后，在竖屏几何下把容器重设为全屏尺寸，再交给浮层做收缩
+    private func beginShrinkAfterRotation() {
+        guard pendingExitAfterRotation else { return }
+        pendingExitAfterRotation = false
+        if let window = view.window, view.bounds.size != window.bounds.size {
+            view.frame = window.bounds
+        }
+        UIView.performWithoutAnimation {
+            // 容器回到铺满（回正过程中可能仍处于 frame 模式或被旧尺寸冻住）
+            self.attachContainerConstraints()
+            self.playerContainerView.frame = self.view.bounds
+            self.view.layoutIfNeeded()
+        }
         onBeginExitShrink? { [weak self] in
             self?.requestPortraitAfterShrink()
         }
     }
 
-    /// 阶段二：收缩结束 → 直接把画面交接出去（迁回 cell + 收窗），
-    /// **不再在画面可见时请求整窗旋转**（参考项目的容器挂在宿主 window 上，转屏是系统动画；
-    /// 我们的浮层是独立 window，转屏会是一下硬翻，正是"突兀"的来源）。
-    /// 回正请求由浮层在收窗之后发起，那时屏幕上已经没有播放器卡片。
+    /// 阶段三：收缩结束 → 交接出去（对齐、迁回播放器视图、移除容器）
     private func requestPortraitAfterShrink() {
         onFinishExit?()
     }

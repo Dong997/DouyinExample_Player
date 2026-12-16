@@ -8,8 +8,9 @@ import UIKit
 /// 不新建 UIWindow，转屏由宿主 window 走系统标准转场动画。
 ///
 /// 为什么不再用独立 window：
-/// 二级 window 上的 `requestGeometryUpdate` 没有系统转场动画，画面是"硬翻"，
-/// 无论先转后缩还是先缩后转都会突兀；参考项目的容器就挂在宿主 window 上，转屏是标准动画。
+/// 二级 window 上的 `requestGeometryUpdate` 没有系统转场动画，画面是"硬翻"；
+/// 参考项目的容器就挂在宿主 window 上，转屏是标准动画。退出也改为与参考项目一致：
+/// 先回正、再收缩（容器在回正期间保持铺满，跟着系统转场动画一起转）。
 ///
 /// 层级（与参考项目一致）：window → 根视图 → 全屏容器（最高层）→ 内容页 view。
 /// 状态栏 / Home Indicator 由内容页以**子控制器**身份声明，宿主页负责转发。
@@ -216,22 +217,8 @@ final class FullscreenOverlayController {
         originView = nil
         isDismissing = false
         // 兜底：任何路径退出都要收闸门（正常路径已在全屏页里收过，这里幂等）
+        // 回正已在收缩之前完成（先回正、再收缩，与参考项目一致），这里不再请求方向
         orientationGate.exitFullscreen()
-        // 收层之后再回正：此时屏幕上只剩列表，旋转由宿主 window 走系统标准转场
-        requestPortraitAfterClose()
-    }
-
-    /// 收层之后把方向请求回竖屏（宿主 window 的 scene，系统标准转场动画）
-    private func requestPortraitAfterClose() {
-        guard let scene = hostWindow?.windowScene else { return }
-        if scene.interfaceOrientation == .portrait { return }
-        if #available(iOS 16.0, *) {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
-                AppLog.ui.error("Fullscreen exit rotate failed: \(String(describing: error), privacy: .public)")
-            }
-        } else {
-            UIViewController.attemptRotationToDeviceOrientation()
-        }
     }
 
     // MARK: - 宿主与坐标
