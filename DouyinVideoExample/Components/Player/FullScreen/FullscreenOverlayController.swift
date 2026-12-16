@@ -118,6 +118,11 @@ final class FullscreenOverlayController {
 
         // 对齐 AlloyPlayer 的进入次序：先把播放器视图摆到原小窗位置（frame 模式），
         // 再显示窗口，再（必要时先转屏）展开。
+        // 起点在转屏后需要按新几何重算一次（参考项目 rotate 之后的 updateFullscreenContainerFrame）
+        contentVC.entrySourceRectProvider = { [weak self] in
+            guard let self, let content = self.content, let origin = self.originView else { return .zero }
+            return self.screenRect(of: origin, in: content.view)
+        }
         let startRect = screenRect(of: originView, in: contentVC.view)
         contentVC.prepareEntry(from: startRect)
         window.isHidden = false

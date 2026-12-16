@@ -259,6 +259,11 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             // 强制横屏进场：旋转真实完成后再展开，避免"转完又从变小大"
             if self.pendingEntryAfterRotation {
                 self.pendingEntryAfterRotation = false
+                // 对应参考项目的 updateFullscreenContainerFrame()：旋转后容器必须按新 bounds 重新摆位，
+                // 否则展开动画的起点还是旋转前的旧矩形，会先跳一下再放大
+                if let rect = self.entrySourceRectProvider?() {
+                    self.prepareEntry(from: rect)
+                }
                 self.runEntry()
             }
             // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
@@ -449,16 +454,24 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     // AlloyPlayer 的 FullscreenCoordinator 用的是"视图 frame 动画 + 约束装卸"，这里照搬该机制。
 
     /// 转场时长（与参考项目一致：0.25 ~ 0.28s）
-    private static let transitionDuration: TimeInterval = 0.28
+    private static let transitionDuration: TimeInterval = 0.25
 
     /// 容器当前是否处于 frame 模式（约束已被摘掉）
     private var isContainerInFrameMode = false
 
+    /// 进场起点重算：转屏后需要按新的几何重新取原 cell 的位置
+    /// （对应参考项目 rotate 之后的 updateFullscreenContainerFrame）
+    var entrySourceRectProvider: (() -> CGRect)?
+
     /// 进场准备：容器摘掉四边约束、切到 frame 模式，并摆到本页坐标里的起点矩形
     func prepareEntry(from sourceRect: CGRect) {
         view.layoutIfNeeded()
-        detachContainerConstraints()
-        playerContainerView.frame = sourceRect
+        // 与参考项目一致：摆位放在 performWithoutAnimation 里，避免隐式动画把起点也做一次过渡
+        UIView.performWithoutAnimation {
+            detachContainerConstraints()
+            playerContainerView.frame = sourceRect
+            view.layoutIfNeeded()
+        }
     }
 
     /// 进场动画：容器 frame 从起点撑满整页
@@ -466,7 +479,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         UIView.animate(
             withDuration: Self.transitionDuration,
             delay: 0,
-            options: [.curveEaseInOut, .beginFromCurrentState]
+            options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
         ) {
             self.playerContainerView.frame = self.view.bounds
             self.view.layoutIfNeeded()
@@ -483,7 +496,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         UIView.animate(
             withDuration: Self.transitionDuration,
             delay: 0,
-            options: [.curveEaseInOut, .beginFromCurrentState]
+            options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
         ) {
             self.playerContainerView.frame = targetRect
             self.view.layoutIfNeeded()
