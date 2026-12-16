@@ -141,9 +141,14 @@ final class FullscreenOverlayController {
         guard let window = overlayWindow, let content = content, !isDismissing else { return }
         isDismissing = true
 
-        let targetRect: CGRect? = originView.flatMap { origin in
-            guard origin.window != nil else { return nil }
-            return self.screenRect(of: origin, in: content.view)
+        // 退出几何动画的前置条件（参考项目只在来源视图可用时才做 frame 转场；
+        // 这里再补两条它没覆盖的：目标矩形必须仍落在屏幕内、播放器视图必须真的在容器里，
+        // 否则动画中途只会是一块空黑，正是"从大变小"看起来别扭的原因之一）
+        let targetRect: CGRect? = originView.flatMap { origin -> CGRect? in
+            guard origin.window != nil, !origin.bounds.isEmpty else { return nil }
+            let rect = self.screenRect(of: origin, in: content.view)
+            guard rect.width > 1, rect.height > 1, rect.intersects(content.view.bounds) else { return nil }
+            return rect
         }
 
         let finish = { [weak self] in
@@ -163,11 +168,17 @@ final class FullscreenOverlayController {
             self.orientationGate.exitFullscreen()
         }
 
-        guard animated, let targetRect else {
+        guard animated else {
             finish()
             return
         }
-        content.runExit(to: targetRect) { finish() }
+        if let targetRect, content.hasAttachedPlayerView {
+            // 来源 cell 仍可见且播放器视图在容器里：做真实视图形变（frame 动画）
+            content.runExit(to: targetRect) { finish() }
+        } else {
+            // 来源不可用 / 没有播放器视图：整页淡出，不做空缩放
+            content.runFadeExit { finish() }
+        }
     }
 
     // MARK: - 坐标换算

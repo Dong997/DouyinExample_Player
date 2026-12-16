@@ -732,6 +732,33 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             configuration.videoGravity = .aspectFit
         }
         playback.playWithCache(originalURL: videoURL, in: playerContainerView, seekTo: currentTime, use: nil, forceReload: false)
+        // 兜底：`play` 对"同一个 URL 且已加载"会走快路径（只 resume、不重新挂载视图），
+        // 进全屏前视频已加载但还没开始播放时最容易踩到 —— 结果就是播放器视图仍留在列表 cell 里，
+        // 全屏容器空着只剩黑底。
+        // 参考项目 AlloyPlayer 的转场来源视图就是播放器视图本身（`AlloyPlayerView` 始终存在），
+        // 天然不会出现"容器里没有视图"，所以这里显式确保视图挂到全屏容器上。
+        if player.containerView !== playerContainerView {
+            player.updateContainer(playerContainerView)
+        }
+    }
+
+    /// 播放器视图是否真的挂在全屏容器里。
+    /// 退出动画以它为前置条件：视图不在容器里时做收缩动画，中途只会是一块黑。
+    var hasAttachedPlayerView: Bool {
+        return player.containerView === playerContainerView
+    }
+
+    /// 无来源可回归时整页淡出（不做空放大/缩小）
+    func runFadeExit(completion: @escaping () -> Void) {
+        UIView.animate(
+            withDuration: 0.2,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.view.alpha = 0
+        } completion: { _ in
+            completion()
+        }
     }
 
     private func updatePlaybackConfiguration(_ update: (inout DYVideoPlayerConfiguration) -> Void) {

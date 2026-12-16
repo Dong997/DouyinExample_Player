@@ -1,19 +1,80 @@
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
+index d462530..545a123 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
+@@ -141,9 +141,14 @@ final class FullscreenOverlayController {
+         guard let window = overlayWindow, let content = content, !isDismissing else { return }
+         isDismissing = true
+ 
+-        let targetRect: CGRect? = originView.flatMap { origin in
+-            guard origin.window != nil else { return nil }
+-            return self.screenRect(of: origin, in: content.view)
++        // 退出几何动画的前置条件（参考项目只在来源视图可用时才做 frame 转场；
++        // 这里再补两条它没覆盖的：目标矩形必须仍落在屏幕内、播放器视图必须真的在容器里，
++        // 否则动画中途只会是一块空黑，正是"从大变小"看起来别扭的原因之一）
++        let targetRect: CGRect? = originView.flatMap { origin -> CGRect? in
++            guard origin.window != nil, !origin.bounds.isEmpty else { return nil }
++            let rect = self.screenRect(of: origin, in: content.view)
++            guard rect.width > 1, rect.height > 1, rect.intersects(content.view.bounds) else { return nil }
++            return rect
+         }
+ 
+         let finish = { [weak self] in
+@@ -163,11 +168,17 @@ final class FullscreenOverlayController {
+             self.orientationGate.exitFullscreen()
+         }
+ 
+-        guard animated, let targetRect else {
++        guard animated else {
+             finish()
+             return
+         }
+-        content.runExit(to: targetRect) { finish() }
++        if let targetRect, content.hasAttachedPlayerView {
++            // 来源 cell 仍可见且播放器视图在容器里：做真实视图形变（frame 动画）
++            content.runExit(to: targetRect) { finish() }
++        } else {
++            // 来源不可用 / 没有播放器视图：整页淡出，不做空缩放
++            content.runFadeExit { finish() }
++        }
+     }
+ 
+     // MARK: - 坐标换算
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index 4686d63..354f914 100644
+index 354f914..8e9137d 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -217,7 +217,13 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-         // 若 plistOrientations 只有 Portrait，说明构建设置覆盖了 Info.plist（会导致无法横屏）。
-         // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
-         let plistOrientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations").map { "\($0)" } ?? "nil"
--        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public), forceLandscape=\(forcesLandscape, privacy: .public)")
-+        // os.Logger 的插值参数是 escaping autoclosure：闭包里引用实例属性必须显式写 self.，
-+        // 否则报 "Reference to property 'xxx' in closure requires explicit use of 'self'"。
-+        // 这里统一先取局部常量再插值，比每条日志堆 self. 干净。
-+        let gateActive = orientationGate.isFullscreenActive
-+        let declared = supportedInterfaceOrientations.rawValue
-+        let forceLandscape = forcesLandscape
-+        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(gateActive, privacy: .public), declared=\(declared, privacy: .public), forceLandscape=\(forceLandscape, privacy: .public)")
-         // 二次声明：浮层 window 显示后窗口才真正可用，这里再触发一次方向刷新
-         refreshInterfaceOrientations()
-         // 强制横屏的转屏不再在这里发起：由浮层在"进场前"调 requestEntryLandscape()，
+@@ -732,6 +732,33 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+             configuration.videoGravity = .aspectFit
+         }
+         playback.playWithCache(originalURL: videoURL, in: playerContainerView, seekTo: currentTime, use: nil, forceReload: false)
++        // 兜底：`play` 对"同一个 URL 且已加载"会走快路径（只 resume、不重新挂载视图），
++        // 进全屏前视频已加载但还没开始播放时最容易踩到 —— 结果就是播放器视图仍留在列表 cell 里，
++        // 全屏容器空着只剩黑底。
++        // 参考项目 AlloyPlayer 的转场来源视图就是播放器视图本身（`AlloyPlayerView` 始终存在），
++        // 天然不会出现"容器里没有视图"，所以这里显式确保视图挂到全屏容器上。
++        if player.containerView !== playerContainerView {
++            player.updateContainer(playerContainerView)
++        }
++    }
++
++    /// 播放器视图是否真的挂在全屏容器里。
++    /// 退出动画以它为前置条件：视图不在容器里时做收缩动画，中途只会是一块黑。
++    var hasAttachedPlayerView: Bool {
++        return player.containerView === playerContainerView
++    }
++
++    /// 无来源可回归时整页淡出（不做空放大/缩小）
++    func runFadeExit(completion: @escaping () -> Void) {
++        UIView.animate(
++            withDuration: 0.2,
++            delay: 0,
++            options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
++        ) {
++            self.view.alpha = 0
++        } completion: { _ in
++            completion()
++        }
+     }
+ 
+     private func updatePlaybackConfiguration(_ update: (inout DYVideoPlayerConfiguration) -> Void) {
