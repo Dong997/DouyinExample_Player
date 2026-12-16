@@ -251,15 +251,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateCloseButtonLayout()
-        // 兜底：几何已经变成目标方向就立刻完成进场。
-        // 系统转屏时宿主控制器未必收到 viewWillTransition，但 bounds 变化一定会走到这里。
-        if pendingEntryAfterRotation, isSceneLandscape {
-            finishPendingEntry()
-        }
-        // 退场兜底：已经回到竖屏就立刻进入收缩阶段
-        if pendingExitAfterRotation, isScenePortrait {
-            beginShrinkAfterRotation()
-        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -277,10 +268,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             // os.Logger 插值不支持 CGSize，尺寸统一用 dyLogString 转成 "宽x高"
             let windowSize = self.view.window?.bounds.size ?? .zero
             AppLog.ui.info("Fullscreen transition done: target=\(size.dyLogString, privacy: .public), view=\(self.view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(self.currentOrientationMask.rawValue, privacy: .public)")
-            // 强制横屏进场：旋转真实完成后再展开，避免"转完又从变小大"
-            // 转场回调只是"最快路径"，真正的完成判定统一走 finishPendingEntry
-            // （iOS 26 上独立 window 未必收到这个回调）
-            self.finishPendingEntry()
         }
     }
     
@@ -467,6 +454,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 低版本退化为 `attemptRotationToDeviceOrientation()`（本项目最低支持 15.6）。
     private func refreshInterfaceOrientations() {
         if #available(iOS 16.0, *) {
+            // 与参考项目一致：先让宿主 window 的顶层控制器重读方向声明，再请场景几何更新
+            view.window?.rootViewController?.dy_topVisibleViewController
+                .setNeedsUpdateOfSupportedInterfaceOrientations()
             setNeedsUpdateOfSupportedInterfaceOrientations()
         } else {
             UIViewController.attemptRotationToDeviceOrientation()
