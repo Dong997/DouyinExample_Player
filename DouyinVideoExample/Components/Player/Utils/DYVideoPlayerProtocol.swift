@@ -211,9 +211,29 @@ public protocol DYVideoAdvancedControlInput: DYVideoPlayerInput {
     func setVideoGravity(_ gravity: DYVideoGravity)
 }
 
+/// 预热与回收门面。
+///
+/// 之所以拆成独立协议而不是把这 4 个成员直接塞进 `DYVideoPlayerSession`：
+/// - 容器迁移场景（全屏 / 详情页）只需要「播 / 暂停 / 换容器」，不需要预热与回收语义；
+/// - 对象池、播放编排需要的是「就绪标志 + reset / prepare」，与迁移无关；
+/// - 拆开后上层可以只依赖自己真正需要的门面，而 `DYVideoPlayerSession` 继承它保证既有
+///   `DYVideoPlayerSession` 引用点无需改动。
+///
+/// 这些成员此前只存在于具体类型 `DYVideoPlayer` 上，导致 4 个文件共 18 处直接依赖具体类型。
+public protocol DYVideoPlayerPreloadable: AnyObject {
+    /// 首帧是否已可显示（UI 用它决定是否提前撤掉封面，避免二次闪烁）
+    var isReadyForDisplay: Bool { get }
+    /// 是否已预热就绪（首帧已渲染、暂停中、等待 attach 到容器）
+    var isPreloadedAndReady: Bool { get }
+    /// 预加载资源但不自动播放
+    func prepare(url: URL, originalURL: URL?)
+    /// 重置状态以便复用（会清空事件订阅与容器绑定，调用方必须自行重新订阅）
+    func reset()
+}
+
 /// 列表 / 详情等场景下需要在不同容器间迁移播放器 UI 时使用的能力。
 /// 由 `DYVideoPlayer` 实现，通过初始化参数注入，避免子页面直接访问全局 `DYPlayerManager`。
-public protocol DYVideoPlayerSession: AnyObject, DYVideoAdvancedControlInput {
+public protocol DYVideoPlayerSession: AnyObject, DYVideoAdvancedControlInput, DYVideoPlayerPreloadable {
     var containerView: UIView? { get }
     var originalURL: URL? { get }
     var currentURL: URL? { get }

@@ -14,22 +14,25 @@ class HomeCoordinator: Coordinator {
     private let navigationController: UINavigationController
     private let viewModel: HomeViewModel
     private let playback: DYPlaybackCoordinating
+    private let videoCache: VideoCaching
 
     private var fullscreenTransitioningDelegate: FullscreenVideoTransitioningDelegate?
 
+    /// 依赖全部由 `AppCoordinator`（组合根）注入，不再回退到单例
     init(
         navigationController: UINavigationController,
-        viewModel: HomeViewModel? = nil,
-        playback: DYPlaybackCoordinating? = nil
+        viewModel: HomeViewModel,
+        playback: DYPlaybackCoordinating,
+        videoCache: VideoCaching
     ) {
-        let playback = playback ?? DYPlayerManager.shared
         self.navigationController = navigationController
-        self.viewModel = viewModel ?? HomeViewModel(playback: playback)
+        self.viewModel = viewModel
         self.playback = playback
+        self.videoCache = videoCache
     }
 
     func start() {
-        let homeVC = HomeViewController(viewModel: viewModel, playback: playback)
+        let homeVC = HomeViewController(viewModel: viewModel, videoCache: videoCache)
         homeVC.coordinator = self
         navigationController.viewControllers = [homeVC]
     }

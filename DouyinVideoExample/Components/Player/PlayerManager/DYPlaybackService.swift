@@ -6,9 +6,13 @@ import UIKit
 @MainActor
 public final class DYPlaybackService {
 
-    public static let shared = DYPlaybackService(pool: .shared)
+    /// 全局单例访问入口（保留给未走组合根的调用点；组合根应显式构造并注入缓存）
+    public static let shared = DYPlaybackService(pool: .shared, cache: VideoCacheManager.shared)
 
     private let pool: DYPlayerPool
+
+    /// 缓存代理抽象：只依赖 `VideoCaching`，不再直接访问 `VideoCacheManager.shared`
+    private let cache: VideoCaching
 
     /// 全局播放器配置。所有通过 Service 发起的播放和预加载都会先应用该配置。
     public var configuration: DYVideoPlayerConfiguration {
@@ -31,8 +35,12 @@ public final class DYPlaybackService {
 
     private var _configuration = DYVideoPlayerConfiguration(preferredForwardBufferFraction: 0.10)
 
-    public init(pool: DYPlayerPool) {
+    /// - Parameters:
+    ///   - pool: 播放器实例池
+    ///   - cache: 缓存代理（原先是内部直接读 `VideoCacheManager.shared`）
+    public init(pool: DYPlayerPool, cache: VideoCaching) {
         self.pool = pool
+        self.cache = cache
     }
 
     public var player: DYVideoPlayer {
@@ -59,14 +67,14 @@ public final class DYPlaybackService {
     ) {
         let p: DYVideoPlayerSession = targetPlayer ?? player
         configure(p)
-        let proxyURL = VideoCacheManager.shared.getProxyURL(for: originalURL)
+        let proxyURL = cache.getProxyURL(for: originalURL)
         AppLog.player.info("PlaybackService playWithCache original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), seek=\(String(describing: seekTo)), forceReload=\(forceReload), playerState=\(String(describing: p.state))")
         p.play(url: proxyURL, originalURL: originalURL, in: view, seekTo: seekTo, forceReload: forceReload)
     }
 
     public func preload(originalURL: URL, use targetPlayer: DYVideoPlayer) {
         configure(targetPlayer)
-        let proxyURL = VideoCacheManager.shared.getProxyURL(for: originalURL)
+        let proxyURL = cache.getProxyURL(for: originalURL)
         AppLog.player.info("PlaybackService preload original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), playerState=\(String(describing: targetPlayer.state))")
         targetPlayer.prepare(url: proxyURL, originalURL: originalURL)
     }

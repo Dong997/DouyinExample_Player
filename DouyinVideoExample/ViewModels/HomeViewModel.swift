@@ -1,6 +1,18 @@
 import UIKit
 import Combine
 
+/// 预加载播放器的绑定结果。
+///
+/// 存在的意义：控制器只应消费「事实」，不应直接读内核内部就绪标志。
+/// 这里把 `isPlaying(url:)` / `isReadyForDisplay` / `isPreloadedAndReady`
+/// 在 ViewModel 层拍平成普通 Bool，UI 层因此不再依赖 `DYVideoPlayerPreloadable`。
+struct PreboundPlayer {
+    let session: DYVideoPlayerSession
+    let isPlayingTargetURL: Bool
+    let isReadyForDisplay: Bool
+    let isPreloadedAndReady: Bool
+}
+
 /// 首页视图模型
 /// 职责：
 /// 1. 管理视频数据源（加载、更新）
@@ -40,11 +52,8 @@ class HomeViewModel: ObservableObject {
 
     // MARK: - Dependencies
 
-    /// 播放器协调器（内部依赖，外部不再直接访问）
-    private let coordinator: PlayerCoordinator
-
-    /// 播放编排服务，与 PlayerCoordinator 共享同一实例
-    private let playback: DYPlaybackCoordinating
+    /// 播放器协调器（依赖协议，不依赖具体实现）
+    private let coordinator: PlaybackCoordinating
 
     /// 预加载管理器
     private let preloadManager: VideoPreloadManager
@@ -58,21 +67,22 @@ class HomeViewModel: ObservableObject {
     // MARK: - Initialization
 
     /// 初始化视图模型
+    ///
+    /// 全部依赖都必须显式注入（组合根在 `AppCoordinator`），不再回退到 `Xxx.shared`，
+    /// 以保证换实现 / 写测试时不需要依赖全局状态。
+    /// 播放服务（`DYPlaybackCoordinating`）不在本层持有：ViewModel 只通过编排协议驱动播放，
+    /// 避免为了一个未使用的引用把播放服务透传到 UI 层。
     /// - Parameters:
-    ///   - coordinator: 播放器协调器
-    ///   - playback: 播放编排服务，与 PlayerCoordinator 共享同一实例
+    ///   - coordinator: 播放编排（协议）
     ///   - preloadManager: 预加载管理器
     ///   - resumeTimeStore: 播放恢复时间存储
     init(
-        coordinator: PlayerCoordinator? = nil,
-        playback: DYPlaybackCoordinating? = nil,
-        preloadManager: VideoPreloadManager? = nil,
-        resumeTimeStore: ResumeTimeStore = ResumeTimeStore()
+        coordinator: PlaybackCoordinating,
+        preloadManager: VideoPreloadManager,
+        resumeTimeStore: ResumeTimeStore
     ) {
-        let playback = playback ?? DYPlayerManager.shared
-        self.playback = playback
-        self.coordinator = coordinator ?? PlayerCoordinator(playback: playback, resumeTimeStore: resumeTimeStore)
-        self.preloadManager = preloadManager ?? .shared
+        self.coordinator = coordinator
+        self.preloadManager = preloadManager
         self.resumeTimeStore = resumeTimeStore
         bindCoordinator()
         loadData()
@@ -92,8 +102,8 @@ class HomeViewModel: ObservableObject {
 
     // MARK: - Player Control（封装 PlayerCoordinator，VC 不再直接访问 coordinator）
 
-    /// 当前播放器实例的便捷访问
-    var currentPlayer: DYVideoPlayer {
+    /// 当前播放器实例的便捷访问（只暴露会话协议，不把内核类型透给 UI 层）
+    var currentPlayer: DYVideoPlayerSession {
         return coordinator.currentPlayer
     }
 
@@ -109,7 +119,8 @@ class HomeViewModel: ObservableObject {
             at: indexPath,
             video: video,
             containerView: containerView,
-            videos: videos
+            videos: videos,
+            forceReload: false
         )
         updatePreloadStrategy(currentURL: video.videoURL, currentIndex: index)
     }
@@ -168,11 +179,21 @@ class HomeViewModel: ObservableObject {
         coordinator.restoreAfterFullscreen(at: indexPath, containerView: containerView, video: video)
     }
 
-    /// 当 Cell 即将显示时，检查是否有已预加载的播放器需要绑定容器
-    func bindPreloadedPlayerIfNeeded(at index: Int, containerView: UIView) -> DYVideoPlayer? {
+    /// 当 Cell 即将显示时，检查是否有已预加载的播放器需要绑定容器。
+    /// 返回值把「是否命中目标 URL / 首帧是否可显示 / 是否预热就绪」拍平成 UI 可直接消费的事实，
+    /// 控制器不再直接读内核的 `isReadyForDisplay` / `isPreloadedAndReady`。
+    func bindPreloadedPlayerIfNeeded(at index: Int, containerView: UIView) -> PreboundPlayer? {
         guard videos.indices.contains(index) else { return nil }
         let video = videos[index]
-        return coordinator.bindPreloadedPlayerIfNeeded(at: index, containerView: containerView, video: video)
+        guard let player = coordinator.bindPreloadedPlayerIfNeeded(at: index, containerView: containerView, video: video) else {
+            return nil
+        }
+        return PreboundPlayer(
+            session: player,
+            isPlayingTargetURL: player.isPlaying(url: video.videoURL),
+            isReadyForDisplay: player.isReadyForDisplay,
+            isPreloadedAndReady: player.isPreloadedAndReady
+        )
     }
 
     /// 当 Cell 结束显示时，如果是当前播放的视频则暂停
@@ -199,7 +220,7 @@ class HomeViewModel: ObservableObject {
 
     /// 绑定 PlayerCoordinator 的事件流，将播放器状态映射为 UI 状态
     private func bindCoordinator() {
-        coordinator.$currentPlayingIndexPath
+        coordinator.currentPlayingIndexPathPublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] indexPath in
                 self?.currentPlayingIndexPath = indexPath

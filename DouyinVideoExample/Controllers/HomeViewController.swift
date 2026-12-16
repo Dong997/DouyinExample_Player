@@ -19,8 +19,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     // MARK: - Dependencies
 
     private let viewModel: HomeViewModel
-    private let playback: DYPlaybackCoordinating
-    private let videoCache: VideoCacheManager
+    private let videoCache: VideoCaching
     private var cancellables = Set<AnyCancellable>()
 
     /// 标记是否已触发首次视频播放，避免 reloadData 后硬编码延迟
@@ -81,24 +80,21 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     }()
 
     // MARK: - Initialization
+
+    /// 所有依赖由组合根（`HomeCoordinator` → `AppCoordinator`）显式注入，不再回退到单例
     init(
-        viewModel: HomeViewModel? = nil,
-        playback: DYPlaybackCoordinating? = nil,
-        videoCache: VideoCacheManager? = nil
+        viewModel: HomeViewModel,
+        videoCache: VideoCaching
     ) {
-        let playback = playback ?? DYPlayerManager.shared
-        self.viewModel = viewModel ?? HomeViewModel()
-        self.playback = playback
-        self.videoCache = videoCache ?? .shared
+        self.viewModel = viewModel
+        self.videoCache = videoCache
         super.init(nibName: nil, bundle: nil)
     }
 
-    @MainActor
+    /// 本控制器只支持代码创建（工程未使用 storyboard 承载首页）
+    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        self.viewModel = HomeViewModel()
-        self.playback = DYPlayerManager.shared
-        self.videoCache = .shared
-        super.init(coder: coder)
+        fatalError("HomeViewController 只支持通过 init(viewModel:videoCache:) 创建")
     }
 
     // MARK: - Lifecycle
@@ -112,7 +108,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
             Task { await self.videoCache.clearAllCache() }
         }
         #endif
-        Task { await self.videoCache.start() }
+        Task { _ = await self.videoCache.start() }
 
         navigationController?.interactivePopGestureRecognizer?.delegate = self
         navigationController?.interactivePopGestureRecognizer?.isEnabled = true
@@ -271,7 +267,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         AppLog.flicker.info("[FlickerTrace] Home playVideo begin index=\(index), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), cellBounds=\(String(describing: cell.bounds)), containerBounds=\(String(describing: cell.playerContainerView.bounds))")
 
         let preboundPlayer = viewModel.bindPreloadedPlayerIfNeeded(at: index, containerView: cell.playerContainerView)
-        let canShowVideoImmediately = preboundPlayer?.isPlaying(url: video.videoURL) == true && preboundPlayer?.isReadyForDisplay == true
+        let canShowVideoImmediately = preboundPlayer?.isPlayingTargetURL == true && preboundPlayer?.isReadyForDisplay == true
 
         viewModel.playVideo(at: indexPath, containerView: cell.playerContainerView)
 
@@ -509,14 +505,12 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
         guard let videoCell = cell as? VideoCell else { return }
         let index = indexPath.item
         AppLog.flicker.info("[FlickerTrace] Home willDisplay index=\(index), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16)), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), contentOffset=\(String(describing: collectionView.contentOffset))")
-        if let player = viewModel.bindPreloadedPlayerIfNeeded(at: index, containerView: videoCell.playerContainerView) {
-            AppLog.flicker.info("[FlickerTrace] Home willDisplay bound preloaded index=\(index), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16)), playerState=\(String(describing: player.state)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady), containerMatches=\(player.containerView === videoCell.playerContainerView)")
-            if viewModel.videos.indices.contains(index),
-               player.isPlaying(url: viewModel.videos[index].videoURL),
-               player.isReadyForDisplay {
+        if let prebound = viewModel.bindPreloadedPlayerIfNeeded(at: index, containerView: videoCell.playerContainerView) {
+            AppLog.flicker.info("[FlickerTrace] Home willDisplay bound preloaded index=\(index), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16)), playerState=\(String(describing: prebound.session.state)), readyForDisplay=\(prebound.isReadyForDisplay), preloadedReady=\(prebound.isPreloadedAndReady), containerMatches=\(prebound.session.containerView === videoCell.playerContainerView)")
+            if prebound.isPlayingTargetURL, prebound.isReadyForDisplay {
                 videoCell.hideCoverImage(animated: false)
             }
-            if player.state == .paused || player.state == .idle {
+            if prebound.session.state == .paused || prebound.session.state == .idle {
                 videoCell.controlView.updateCenterBtnState(.preparing)
             }
         }

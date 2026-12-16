@@ -13,7 +13,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let nav = DYOrientationNavigationController()
         nav.isNavigationBarHidden = true
 
-        let coordinator = AppCoordinator(navigationController: nav)
+        // 播放器模块配置的唯一注入点：缓存容量 / 下载超时 / 代理端口 / 预加载窗口与并发 /
+        // 重试次数与退避 / 准备超时。后续可在这里换成远端下发或 AB 实验的配置。
+        let playerKitConfiguration = PlayerKitConfiguration.default
+
+        let coordinator = AppCoordinator(navigationController: nav, configuration: playerKitConfiguration)
         appCoordinator = coordinator
         coordinator.start()
 

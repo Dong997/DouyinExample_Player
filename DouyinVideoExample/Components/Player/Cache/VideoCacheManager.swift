@@ -55,18 +55,38 @@ public extension Notification.Name {
 /// 所有可变状态（黑名单、预加载任务）均通过 @MainActor 保护，
 /// 移除了原有的 stateQueue，避免 sync 调用可能导致的死锁风险。
 /// HTTPMediaCache 的预加载进度回调可能来自后台线程，统一回到主线程处理。
+/// 业务层（首页控制器、播放编排服务）只依赖这个协议，不依赖具体缓存实现。
+///
+/// 只暴露业务真正需要的三件事：启动本地代理、清空缓存、把原始 URL 换成代理 URL。
+/// 预加载、黑名单、缓存查询等能力仍留在 `VideoCacheManager` 上，
+/// 由同层的 `VideoPreloadManager` / `PlaybackRetryHandler` 按需使用。
 @MainActor
-public class VideoCacheManager: NSObject {
+public protocol VideoCaching: AnyObject {
+    /// 启动本地代理；返回是否已就绪（失败时播放链路自动降级为直连）
+    @discardableResult
+    func start() async -> Bool
+    /// 清空全部缓存
+    func clearAllCache() async
+    /// 原始 URL → 本地代理 URL（代理不可用时原样返回）
+    func getProxyURL(for originalURL: URL) -> URL
+}
 
-    /// 全局单例访问入口
+/// 缓存与本地代理管理。
+@MainActor
+public class VideoCacheManager: NSObject, VideoCaching {
+
+    /// 全局单例访问入口（保留给未走组合根的调用点；业务层应通过构造注入使用 `VideoCaching`）
     public static let shared = VideoCacheManager()
+
+    /// 播放器模块统一配置（缓存容量、下载超时、代理端口）
+    private let configuration: PlayerKitConfiguration
 
     /// 本地代理监听端口
     ///
     /// 代理 URL 需要在同步接口里生成（与 KTVHTTPCache 时期一致），
     /// 因此这里使用固定端口而不是由系统分配：`ProxyURLCodec` 用同一个端口即可同步拼出代理 URL。
     /// 端口被占用导致启动失败时，全链路降级为原始 URL 直连。
-    private static let proxyPort: UInt16 = 8429
+    private var proxyPort: UInt16 { configuration.cache.proxyPort }
 
     /// 预加载任务状态，key 为 URL 字符串
     private enum PreloadState {
@@ -78,8 +98,8 @@ public class VideoCacheManager: NSObject {
 
     private var preloads: [String: PreloadState] = [:]
 
-    /// 代理 URL 编解码器，端口固定为 `proxyPort`
-    private let proxyURLCodec = ProxyURLCodec(port: VideoCacheManager.proxyPort)
+    /// 代理 URL 编解码器，端口取自配置
+    private let proxyURLCodec: ProxyURLCodec
 
     /// 代理是否已成功启动（`getProxyURL` 为同步接口，需要同步可读的状态）
     private var isProxyRunning = false
@@ -101,7 +121,10 @@ public class VideoCacheManager: NSObject {
     /// 外部 delegate，用于接收预加载进度和结果回调
     public weak var delegate: VideoCacheManagerDelegate?
 
-    private override init() {
+    /// - Parameter configuration: 播放器模块统一配置（缓存容量 / 下载超时 / 代理端口）
+    public init(configuration: PlayerKitConfiguration = .default) {
+        self.configuration = configuration
+        self.proxyURLCodec = ProxyURLCodec(port: configuration.cache.proxyPort)
         super.init()
         bootstrap()
     }
@@ -152,10 +175,10 @@ public class VideoCacheManager: NSObject {
         }
     }
 
-    /// 初始化配置
+    /// 初始化配置（取值全部来自 `PlayerKitConfiguration.Cache`）
     private func applyConfiguration() async {
-        await HTTPMediaCache.setMaxCacheLength(500 * 1024 * 1024)
-        await HTTPMediaCache.setDownloadTimeoutInterval(30)
+        await HTTPMediaCache.setMaxCacheLength(configuration.cache.maxBytes)
+        await HTTPMediaCache.setDownloadTimeoutInterval(configuration.cache.downloadTimeout)
 
         // 与 KTVHTTPCache 时期保持一致的白名单内容类型。
         // HTTPMediaCache 使用包含匹配（case-insensitive substring），与 KTVHTTPCache 的 containsString 语义一致。
@@ -202,9 +225,9 @@ public class VideoCacheManager: NSObject {
                 return true
             }
             do {
-                try await HTTPMediaCache.start(port: Self.proxyPort)
+                try await HTTPMediaCache.start(port: self.proxyPort)
                 self.isProxyRunning = true
-                AppLog.cache.info("Proxy started successfully on port \(Self.proxyPort)")
+                AppLog.cache.info("Proxy started successfully on port \(self.proxyPort)")
                 return true
             } catch {
                 self.isProxyRunning = false
@@ -329,10 +352,12 @@ public class VideoCacheManager: NSObject {
     // MARK: - Preloading
 
     /// 预加载视频
-    /// - Parameter url: 视频 URL
-    /// - Parameter length: 预加载长度 (默认 2MB)
+    /// - Parameters:
+    ///   - url: 视频 URL
+    ///   - length: 预加载长度（字节）。**必须由调用方传入**，唯一来源是
+    ///     `PlayerKitConfiguration.Preload.bytes`，避免这里再留一份默认值与预加载策略不一致。
     @discardableResult
-    public func preload(url: URL, length: Int = 2 * 1024 * 1024) -> Bool {
+    public func preload(url: URL, length: Int) -> Bool {
         if isURLInBlacklist(url) {
             AppLog.cache.debug("URL is in blacklist, skip preloading: \(url.lastPathComponent)")
             return false

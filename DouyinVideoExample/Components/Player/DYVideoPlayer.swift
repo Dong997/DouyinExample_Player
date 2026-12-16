@@ -183,8 +183,13 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     private let progressUpdateInterval: TimeInterval = 0.25
     
     // MARK: - Initialization
-    
-    public override init() {
+
+    /// 准备超时（秒）：从发起 play 到进入可播放状态的最长等待时间，超时进入 `.error`
+    private let preparationTimeout: TimeInterval
+
+    /// - Parameter preparationTimeout: 准备超时（秒），来自 `PlayerKitConfiguration.Playback`
+    public init(preparationTimeout: TimeInterval = PlayerKitConfiguration.default.playback.preparationTimeout) {
+        self.preparationTimeout = preparationTimeout
         super.init()
     }
     
@@ -495,7 +500,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
             self.updateState(.error("Playback preparation timed out"))
         }
         preparationTimeoutWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + preparationTimeout, execute: workItem)
     }
 
     /// 断言当前在主线程调用

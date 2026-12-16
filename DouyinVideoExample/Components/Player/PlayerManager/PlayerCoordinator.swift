@@ -13,6 +13,38 @@ enum PlayerCoordinatorEvent {
     case videoSizeChanged(CGSize, IndexPath)
 }
 
+/// 播放编排门面。
+///
+/// 业务层（`HomeViewModel`）只依赖这个协议，不依赖 `PlayerCoordinator` 具体类型：
+/// - 状态与事件通道（`currentPlayingIndexPathPublisher` / `eventPublisher`）一并暴露；
+/// - 播放器只以 `DYVideoPlayerSession` 协议类型对外，避免把内核细节透传给 UI 层；
+/// - 预加载播放器的就绪标志通过 `DYVideoPlayerPreloadable` 暴露，控制器不再读内核内部字段。
+@MainActor
+protocol PlaybackCoordinating: AnyObject {
+    /// 当前主播放器（业务层只需要会话能力：状态 / 进度 / 容器迁移）
+    var currentPlayer: DYVideoPlayerSession { get }
+    /// 当前播放索引
+    var currentPlayingIndexPath: IndexPath? { get }
+    /// 当前播放索引变化流
+    var currentPlayingIndexPathPublisher: AnyPublisher<IndexPath?, Never> { get }
+    /// 播放事件流（状态 / 进度 / 缓冲 / 错误 / 完成 / 尺寸）
+    var eventPublisher: PassthroughSubject<PlayerCoordinatorEvent, Never> { get }
+
+    func playVideo(at indexPath: IndexPath, video: VideoModel, containerView: UIView, videos: [VideoModel], forceReload: Bool)
+    func pauseCurrent()
+    func resumeCurrent()
+    func togglePlayPause()
+    func seekCurrent(to time: TimeInterval, isPrecise: Bool, completion: ((Bool) -> Void)?)
+    func setCurrentPlaybackRate(_ rate: Float)
+    func setCurrentVideoGravity(_ gravity: DYVideoGravity)
+    func applyConfiguration(_ configuration: DYVideoPlayerConfiguration)
+    func saveResumeTime(for indexPath: IndexPath?)
+    func restorePlayer(at indexPath: IndexPath, containerView: UIView, video: VideoModel)
+    func restoreAfterFullscreen(at indexPath: IndexPath, containerView: UIView, video: VideoModel)
+    func bindPreloadedPlayerIfNeeded(at index: Int, containerView: UIView, video: VideoModel) -> DYVideoPlayerSession?
+    func didEndDisplaying(at indexPath: IndexPath)
+}
+
 /// 播放器协调器
 /// 从 HomeViewController 中抽取的播放器生命周期管理逻辑
 /// 职责：
@@ -26,7 +58,7 @@ enum PlayerCoordinatorEvent {
 /// - `DYPlayerPool` 仅作为底层对象池，本层在其之上维护索引到播放器的映射关系
 /// - 预加载策略调度由上层 `HomeViewModel` 统一管理，本层不参与
 @MainActor
-class PlayerCoordinator: NSObject {
+class PlayerCoordinator: NSObject, PlaybackCoordinating {
 
     // MARK: - Published State
 
@@ -85,9 +117,20 @@ class PlayerCoordinator: NSObject {
     /// 当前播放稳定多久后再做 AVPlayer/AVPlayerItem 预热。
     private let playerPreloadDelayNanos: UInt64 = 350_000_000
 
-    /// 当前"主"播放器的便捷访问，通过注入的 playback 协议获取
-    var currentPlayer: DYVideoPlayer {
+    /// 当前"主"播放器的便捷访问，通过注入的 playback 协议获取。
+    /// 协议面只暴露会话能力（业务层不应看到具体内核类型）。
+    var currentPlayer: DYVideoPlayerSession {
         return playback.currentPlayer
+    }
+
+    /// 内核层内部使用的具体实例（对象池只会产出 `DYVideoPlayer`）
+    private var currentPlayerInstance: DYVideoPlayer {
+        return playback.currentPlayer
+    }
+
+    /// 当前播放索引变化流（供业务层订阅，避免直接读 `$currentPlayingIndexPath`）
+    var currentPlayingIndexPathPublisher: AnyPublisher<IndexPath?, Never> {
+        return $currentPlayingIndexPath.eraseToAnyPublisher()
     }
 
     // MARK: - Initialization
@@ -96,20 +139,25 @@ class PlayerCoordinator: NSObject {
     /// - Parameters:
     ///   - playback: 播放编排服务，组合对象池与缓存代理能力
     ///   - cache: 缓存黑名单服务，用于重试策略
+    ///   - configuration: 播放器模块统一配置（重试次数 / 退避基数与倍数）
     ///   - resumeTimeStore: 播放恢复时间存储
     ///   - networkMonitor: 网络状态监听器
     init(
-        playback: DYPlaybackCoordinating? = nil,
-        cache: VideoCacheBlacklisting? = nil,
+        playback: DYPlaybackCoordinating,
+        cache: VideoCacheBlacklisting,
+        configuration: PlayerKitConfiguration = .default,
         resumeTimeStore: ResumeTimeStore = ResumeTimeStore(),
-        networkMonitor: NetworkMonitor? = nil
+        networkMonitor: NetworkMonitor
     ) {
-        let playback = playback ?? DYPlayerManager.shared
-        let cache = cache ?? VideoCacheManager.shared
         self.playback = playback
-        self.retryHandler = PlaybackRetryHandler(cache: cache)
+        self.retryHandler = PlaybackRetryHandler(
+            cache: cache,
+            maxRetryCount: configuration.retry.maxCount,
+            baseBackoffDelay: configuration.retry.baseBackoff,
+            backoffMultiplier: configuration.retry.backoffMultiplier
+        )
         self.resumeTimeStore = resumeTimeStore
-        self.networkMonitor = networkMonitor ?? .shared
+        self.networkMonitor = networkMonitor
         super.init()
         // 把「实例是否在用」的所有权判定交给对象池：池不认识 playerMap / 最近播放缓存，必须靠回调打通
         playback.setPlayerInUseProvider { [weak self] player in
@@ -185,7 +233,7 @@ class PlayerCoordinator: NSObject {
 
         // 记录旧播放器引用，但不立即暂停 —— 等新播放器启动后再停旧
         let previousIndex = currentPlayingIndexPath?.item
-        let previousPlayer: DYVideoPlayer? = (currentPlayingIndexPath != indexPath) ? currentPlayer : nil
+        let previousPlayer: DYVideoPlayer? = (currentPlayingIndexPath != indexPath) ? currentPlayerInstance : nil
         if let current = currentPlayingIndexPath, current != indexPath {
             saveResumeTime(for: current)
         }
@@ -212,7 +260,7 @@ class PlayerCoordinator: NSObject {
             playerMap[index] = player
             AppLog.flicker.info("[FlickerTrace] Coordinator acquired pool player index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
         } else {
-            player = currentPlayer
+            player = currentPlayerInstance
             playerMap[index] = player
             AppLog.flicker.warning("[FlickerTrace] Coordinator fallback to currentPlayer index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
         }
@@ -541,7 +589,7 @@ class PlayerCoordinator: NSObject {
     ///   - containerView: 承载视图
     ///   - video: 视频模型
     /// - Returns: 如果有预加载播放器返回该播放器，否则返回 nil
-    func bindPreloadedPlayerIfNeeded(at index: Int, containerView: UIView, video: VideoModel) -> DYVideoPlayer? {
+    func bindPreloadedPlayerIfNeeded(at index: Int, containerView: UIView, video: VideoModel) -> DYVideoPlayerSession? {
         guard let player = playerMap[index] else { return nil }
         AppLog.flicker.info("[FlickerTrace] Coordinator bindPreloadedIfNeeded index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), isPlayingURL=\(player.isPlaying(url: video.videoURL)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady), currentContainerSet=\(player.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16))")
         if player.isPlaying(url: video.videoURL), player.containerView !== containerView {

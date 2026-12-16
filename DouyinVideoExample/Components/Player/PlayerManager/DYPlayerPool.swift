@@ -23,6 +23,9 @@ public final class DYPlayerPool {
     private var currentPlayer: DYVideoPlayer
     private var playerPool: [DYVideoPlayer] = []
 
+    /// 新建播放器实例时使用的准备超时（秒），来自 `PlayerKitConfiguration.Playback`
+    private let preparationTimeout: TimeInterval
+
     /// 当前播放器池状态快照，便于排查预热播放器是否被复用、淘汰或提升为主播放器。
     public var debugSnapshotDescription: String {
         let entries = playerPool.map { player in
@@ -32,10 +35,14 @@ public final class DYPlayerPool {
         return "poolSize=\(playerPool.count)/\(maxPoolSize), entries=[" + entries.joined(separator: ",") + "]"
     }
 
-    public init(maxPoolSize: Int = 3) {
+    public init(
+        maxPoolSize: Int = PlayerKitConfiguration.default.playback.poolSize,
+        preparationTimeout: TimeInterval = PlayerKitConfiguration.default.playback.preparationTimeout
+    ) {
         precondition(maxPoolSize >= 1, "DYPlayerPool maxPoolSize must be >= 1")
         self.maxPoolSize = maxPoolSize
-        let initial = DYVideoPlayer()
+        self.preparationTimeout = preparationTimeout
+        let initial = DYVideoPlayer(preparationTimeout: preparationTimeout)
         initial.isLooping = true
         currentPlayer = initial
         playerPool.append(initial)
@@ -53,7 +60,7 @@ public final class DYPlayerPool {
         }
 
         if playerPool.count < maxPoolSize {
-            let newPlayer = DYVideoPlayer()
+            let newPlayer = DYVideoPlayer(preparationTimeout: preparationTimeout)
             newPlayer.isLooping = true
             playerPool.append(newPlayer)
             AppLog.player.info("PlayerPool create preload player=\(self.playerIdentity(newPlayer)), snapshot=\(self.debugSnapshotDescription)")
@@ -80,7 +87,7 @@ public final class DYPlayerPool {
         }
 
         // 池已满且全部实例都在使用中：宁可超出 maxPoolSize 新建，也不回收在用实例
-        let newPlayer = DYVideoPlayer()
+        let newPlayer = DYVideoPlayer(preparationTimeout: preparationTimeout)
         newPlayer.isLooping = true
         playerPool.append(newPlayer)
         AppLog.player.warning("PlayerPool all instances in use, create overflow player=\(self.playerIdentity(newPlayer)), snapshot=\(self.debugSnapshotDescription)")

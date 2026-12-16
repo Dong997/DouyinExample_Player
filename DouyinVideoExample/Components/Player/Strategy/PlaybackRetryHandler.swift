@@ -28,8 +28,11 @@ public class PlaybackRetryHandler {
     /// 最大重试次数（含降级重试）
     public let maxRetryCount: Int
 
-    /// 基础退避间隔（秒），实际间隔 = baseDelay * 2^(retryCount-1)
+    /// 基础退避间隔（秒），实际间隔 = baseDelay * multiplier^(retryCount-1)
     public let baseBackoffDelay: TimeInterval
+
+    /// 退避倍数（默认 2.0，来自 `PlayerKitConfiguration.Retry.backoffMultiplier`）
+    public let backoffMultiplier: Double
 
     private let cache: VideoCacheBlacklisting
 
@@ -41,14 +44,17 @@ public class PlaybackRetryHandler {
     ///   - cache: 缓存黑名单服务
     ///   - maxRetryCount: 最大重试次数，默认 2
     ///   - baseBackoffDelay: 基础退避间隔（秒），默认 1.0
+    ///   - backoffMultiplier: 退避倍数，默认 2.0
     public init(
         cache: VideoCacheBlacklisting,
         maxRetryCount: Int = 2,
-        baseBackoffDelay: TimeInterval = 1.0
+        baseBackoffDelay: TimeInterval = 1.0,
+        backoffMultiplier: Double = 2.0
     ) {
         self.cache = cache
         self.maxRetryCount = maxRetryCount
         self.baseBackoffDelay = baseBackoffDelay
+        self.backoffMultiplier = backoffMultiplier
     }
 
     /// 检查是否需要重试，并返回重试策略
@@ -65,7 +71,7 @@ public class PlaybackRetryHandler {
         }
 
         retryCount += 1
-        let backoffDelay = baseBackoffDelay * pow(2.0, Double(retryCount - 1))
+        let backoffDelay = baseBackoffDelay * pow(backoffMultiplier, Double(retryCount - 1))
 
         if currentURL != originalURL {
             AppLog.retry.warning("Retry \(self.retryCount)/\(self.maxRetryCount): Proxy URL failed, downgrading to original: \(originalURL), backoff: \(backoffDelay)s")
@@ -81,7 +87,7 @@ public class PlaybackRetryHandler {
     /// - Returns: 退避等待时间（秒）
     public func currentBackoffDelay() -> TimeInterval {
         guard retryCount > 0 else { return 0 }
-        return baseBackoffDelay * pow(2.0, Double(retryCount - 1))
+        return baseBackoffDelay * pow(backoffMultiplier, Double(retryCount - 1))
     }
 
     /// 重置重试计数（播放成功或切换视频时调用）

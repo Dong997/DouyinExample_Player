@@ -37,10 +37,11 @@ extension DYPlayerManager: DYPlaybackCoordinating {
 @MainActor
 public final class DYPlayerManager {
 
-    public static let shared = DYPlayerManager()
+    /// 全局单例访问入口（保留给未走组合根的调用点；组合根应显式构造并注入）。
+    public static let shared = DYPlayerManager(pool: .shared, playback: .shared)
 
-    private let pool = DYPlayerPool.shared
-    private let playback = DYPlaybackService.shared
+    private let pool: DYPlayerPool
+    private let playback: DYPlaybackService
 
     public var player: DYVideoPlayer {
         pool.player
@@ -59,7 +60,13 @@ public final class DYPlayerManager {
         }
     }
 
-    private init() {}
+    /// - Parameters:
+    ///   - pool: 播放器实例池
+    ///   - playback: 播放 / 缓存服务（与本实例共享同一对象池）
+    public init(pool: DYPlayerPool, playback: DYPlaybackService) {
+        self.pool = pool
+        self.playback = playback
+    }
 
     // MARK: - Pool
 

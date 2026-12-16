@@ -45,16 +45,17 @@ public class VideoPreloadManager {
     /// 是否启用自适应预加载策略预留开关，目前仅作为配置占位
     public var isAdaptivePreloadEnabled: Bool = true
 
-    /// 向后预加载数量
-    public var preloadNextCount: Int = 1
+    /// 向后预加载数量（来自配置）
+    public var preloadNextCount: Int
 
-    /// 向前预加载数量
-    public var preloadPreviousCount: Int = 1
+    /// 向前预加载数量（来自配置）
+    public var preloadPreviousCount: Int
 
-    /// 单个视频预加载大小（字节），默认 2MB
-    public var preloadSize: Int = 2 * 1024 * 1024
+    /// 单个视频预加载大小（字节）。初始值来自 `PlayerKitConfiguration.Preload.bytes`，
+    /// 之后可能被自适应策略在 [minPreloadSize, maxPreloadSize] 区间内调整。
+    public var preloadSize: Int
 
-    public var maxConcurrentPreloads: Int = 3
+    public var maxConcurrentPreloads: Int
 
     private let minPreloadSize = 1 * 1024 * 1024
     private let maxPreloadSize = 5 * 1024 * 1024
@@ -76,8 +77,8 @@ public class VideoPreloadManager {
     /// 防抖工作项，快速滑动时合并多次 updateStrategy 调用
     private var debounceWorkItem: Task<Void, Never>?
 
-    /// 防抖间隔（纳秒），在间隔内的多次调用只执行最后一次
-    private let debounceIntervalNanos: UInt64 = 150_000_000
+    /// 防抖间隔（纳秒），在间隔内的多次调用只执行最后一次（来自配置）
+    private let debounceIntervalNanos: UInt64
 
     /// 发起预加载请求的总次数（不含命中缓存的情况）
     public private(set) var totalPreloadRequests: Int = 0
@@ -143,10 +144,20 @@ public class VideoPreloadManager {
 
     /// - Parameters:
     ///   - cache: 执行实际预加载 / 取消 / 查询缓存的实例，应与播放链路使用同一 `VideoCacheManager`。
+    ///   - configuration: 播放器模块统一配置（预加载窗口 / 并发 / 防抖）
     ///   - notificationCenter: 注入的通知中心，默认使用系统默认中心
-    public init(cache: VideoCacheManager? = nil, notificationCenter: NotificationCenter = .default) {
-        self.cache = cache ?? .shared
+    public init(
+        cache: VideoCacheManager,
+        configuration: PlayerKitConfiguration = .default,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.cache = cache
         self.notificationCenter = notificationCenter
+        self.preloadNextCount = configuration.preload.nextCount
+        self.preloadPreviousCount = configuration.preload.previousCount
+        self.preloadSize = configuration.preload.bytes
+        self.maxConcurrentPreloads = configuration.preload.maxConcurrent
+        self.debounceIntervalNanos = UInt64(configuration.preload.debounce * 1_000_000_000)
         notificationCenter.addObserver(self, selector: #selector(handlePreloadFinished(_:)), name: .videoCacheManagerPreloadFinished, object: nil)
         notificationCenter.addObserver(self, selector: #selector(handlePreloadFailed(_:)), name: .videoCacheManagerPreloadFailed, object: nil)
     }
