@@ -113,7 +113,8 @@ class HomeCoordinator: Coordinator {
             fullscreenOverlay = created
             overlay = created
         }
-        // 重复进入由浮层自己守卫（已有一层浮层时直接返回）
+        AppLog.ui.info("Fullscreen entry requested: url=\(videoURL.lastPathComponent, privacy: .public), origin=\(originView.bounds.dyLogString, privacy: .public), inWindow=\(originView.window != nil, privacy: .public)")
+        // 重复进入由浮层自己守卫（已有一层浮层时直接返回，并打日志）
         overlay.present(
             videoURL: videoURL,
             currentTime: currentTime,

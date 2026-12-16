@@ -459,8 +459,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     }
 
     private func presentFullscreen(for indexPath: IndexPath) {
-        guard viewModel.videos.indices.contains(indexPath.item) else { return }
-        guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else { return }
+        guard viewModel.videos.indices.contains(indexPath.item) else {
+            AppLog.ui.error("Fullscreen entry skipped: index out of range \(indexPath.item, privacy: .public), videos=\(self.viewModel.videos.count, privacy: .public)")
+            return
+        }
+        guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else {
+            AppLog.ui.error("Fullscreen entry skipped: no visible cell for index \(indexPath.item, privacy: .public), visibleCells=\(self.collectionView.visibleCells.count, privacy: .public)")
+            return
+        }
         let video = viewModel.videos[indexPath.item]
         let player = viewModel.currentPlayer
         // 仅用于转场动画方向；全屏期间的方向跟随设备，由 PlayerOrientationGate 控制

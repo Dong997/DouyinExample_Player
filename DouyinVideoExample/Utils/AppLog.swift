@@ -65,3 +65,10 @@ extension CGSize {
         return "\(Int(width))x\(Int(height))"
     }
 }
+
+extension CGRect {
+    /// 日志用矩形字符串，形如 "0,0 390x844"
+    var dyLogString: String {
+        return "\(Int(origin.x)),\(Int(origin.y)) \(Int(width))x\(Int(height))"
+    }
+}

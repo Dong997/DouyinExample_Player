@@ -24,8 +24,10 @@ final class FullscreenOverlayController {
     /// 方向闸门（与 AppDelegate 共用同一实例）
     private let orientationGate: PlayerOrientationGate
 
-    /// 全屏容器（挂在 key window 根视图的最高层）
-    private weak var containerView: UIView?
+    /// 全屏容器（挂在宿主 window 的最高层）。
+    /// 必须是强引用：容器在被 `addSubview` 到 window 之前没有其它持有者，
+    /// 用 weak 会在赋值后立刻被释放，导致进入流程静默中断（点全屏没有任何反应）。
+    private var containerView: UIView?
     /// 浮层内容页
     private var content: FullscreenVideoViewController?
     /// 宿主 window（转屏请求发在它的 scene 上）
@@ -71,7 +73,10 @@ final class FullscreenOverlayController {
         originView: UIView,
         onDismiss: @escaping () -> Void
     ) {
-        guard containerView == nil, !isDismissing else { return }
+        guard containerView == nil, !isDismissing else {
+            AppLog.ui.error("Fullscreen overlay present skipped: alreadyPresented=\(self.containerView != nil, privacy: .public), isDismissing=\(self.isDismissing, privacy: .public), originWindowNil=\(originView.window == nil, privacy: .public)")
+            return
+        }
         // 宿主：originView 所在的 key window（多 Scene 安全，不读 UIApplication.keyWindow）
         guard let window = containerHostWindow(for: originView),
               window.rootViewController != nil else {
@@ -98,8 +103,7 @@ final class FullscreenOverlayController {
             self?.finishExitAfterAlign()
         }
 
-        self.containerView = UIView(frame: window.bounds)
-        guard let container = containerView else { return }
+        let container = UIView(frame: window.bounds)
         container.backgroundColor = .black
         container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.frame = window.bounds
@@ -118,6 +122,8 @@ final class FullscreenOverlayController {
         // 与参考项目一致：容器直接加到宿主 window 上（不是子控制器），置顶
         window.addSubview(container)
         window.bringSubviewToFront(container)
+        self.containerView = container
+        AppLog.ui.info("Fullscreen overlay attached: container=\(container.frame.dyLogString, privacy: .public), content=\(contentVC.view.frame.dyLogString, privacy: .public), window=\(window.bounds.dyLogString, privacy: .public), hidden=\(container.isHidden, privacy: .public), alpha=\(container.alpha, privacy: .public)")
 
         // 内容页不再是子控制器，进入初始化（开闸门 / 方向刷新 / 控件）由这里驱动
         contentVC.didAttachToWindow()
@@ -267,7 +273,9 @@ final class FullscreenOverlayController {
             return key
         }
         // 兜底：scene 里层级最高的普通 window（不含 alert 等系统层）
-        return scene.windows.filter { $0.windowLevel == .normal }.first ?? scene.windows.first
+        let fallback = scene.windows.filter { $0.windowLevel == .normal }.first ?? scene.windows.first
+        AppLog.ui.warning("Fullscreen host window fallback: originInKeyWindow=false, picked=\(fallback != nil, privacy: .public), sceneWindows=\(scene.windows.count, privacy: .public)")
+        return fallback
     }
 
     /// 把 `view` 的 bounds 换算到 `target` 的坐标系（同 window 内直接转换，跨层用屏幕坐标中转）
