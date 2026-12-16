@@ -36,6 +36,8 @@ final class FullscreenOverlayController {
     private var onDismiss: (() -> Void)?
     /// 退出动画进行中，防重入
     private var isDismissing = false
+    /// 宿主场景（浮层与列表同 scene），收窗之后用它把方向请求回竖屏
+    private weak var hostScene: UIWindowScene?
 
     init(
         configuration: PlayerKitConfiguration,
@@ -114,6 +116,7 @@ final class FullscreenOverlayController {
         window.rootViewController = contentVC
 
         self.originView = originView
+        self.hostScene = scene
         self.content = contentVC
         self.onDismiss = onDismiss
         self.overlayWindow = window
@@ -184,8 +187,9 @@ final class FullscreenOverlayController {
         content.runExit(to: rect) { completion() }
     }
 
-    /// 横屏退出的阶段三：回正完成后，无动画把卡片对齐到竖屏下的 cell 矩形，
-    /// 再淡出并迁移播放器视图，最后收窗。
+    /// 横屏退出的阶段三：收缩完成后把画面交接出去，然后再回正。
+    /// 顺序：无动画对齐到当前（横屏）cell 矩形 → 迁回播放器视图 + 收窗 → 请求场景回竖屏。
+    /// 这样整窗旋转发生时，屏幕上已经没有浮层卡片，列表自己转回竖屏（与参考项目"宿主自己跟随旋转"的观感一致）。
     private func finishExitAfterAlign() {
         guard let content else {
             closeOverlay()
@@ -194,8 +198,19 @@ final class FullscreenOverlayController {
         if let rect = exitTargetRect(in: content) {
             content.alignCard(to: rect)
         }
-        content.runFadeExit { [weak self] in
-            self?.closeOverlay()
+        closeOverlay()
+    }
+
+    /// 收窗之后再回正：此时画面上只剩列表，旋转不再带着播放器卡片一起翻
+    private func requestPortraitAfterClose() {
+        guard let scene = hostScene else { return }
+        if scene.interfaceOrientation == .portrait { return }
+        if #available(iOS 16.0, *) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+                AppLog.ui.error("Fullscreen exit rotate failed: \(String(describing: error), privacy: .public)")
+            }
+        } else {
+            UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 
@@ -226,6 +241,8 @@ final class FullscreenOverlayController {
         isDismissing = false
         // 兜底：任何路径退出都要收闸门（正常路径已在全屏页里收过，这里幂等）
         orientationGate.exitFullscreen()
+        // 收窗之后再回正：画面上只剩列表，旋转不会带着播放器卡片一起翻
+        requestPortraitAfterClose()
     }
 
     // MARK: - 坐标换算

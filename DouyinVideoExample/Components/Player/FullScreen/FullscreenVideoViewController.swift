@@ -35,8 +35,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private var isExiting = false
     /// 进场等待旋转完成：强制横屏时先转屏、等真实回调到了再展开
     private var pendingEntryAfterRotation = false
-    /// 退场等待回正完成：横屏退出时先收缩、收缩完再转屏
-    private var pendingFinishAfterRotation = false
     /// 退出序列已开始（收缩 → 回正 → 收尾）防重入。
     /// 与 `isExiting` 分开：`isExiting` 会改变方向声明，必须等收缩结束才能置位。
     private var isExitSequenceStarted = false
@@ -256,10 +254,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         if pendingEntryAfterRotation, isSceneLandscape {
             finishPendingEntry()
         }
-        // 退场兜底：几何已经回到竖屏就立刻收尾（不依赖转场回调）
-        if pendingFinishAfterRotation, isScenePortrait {
-            finishExitAfterRotation()
-        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -397,92 +391,13 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         }
     }
 
-    /// 阶段二：收缩结束后才请求回正，并主动等待转屏真正完成
+    /// 阶段二：收缩结束 → 直接把画面交接出去（迁回 cell + 收窗），
+    /// **不再在画面可见时请求整窗旋转**（参考项目的容器挂在宿主 window 上，转屏是系统动画；
+    /// 我们的浮层是独立 window，转屏会是一下硬翻，正是"突兀"的来源）。
+    /// 回正请求由浮层在收窗之后发起，那时屏幕上已经没有播放器卡片。
     private func requestPortraitAfterShrink() {
-        guard !pendingFinishAfterRotation else { return }
-        // 现在才把页面声明改回竖屏并收闸门（顺序与竖屏退出一致）
-        isExiting = true
-        orientationGate.exitFullscreen()
-        refreshInterfaceOrientations()
-
-        guard #available(iOS 16.0, *) else {
-            // 低版本交回系统；直接收尾，避免卡在小卡片
-            finishExitAfterRotation()
-            return
-        }
-        guard let scene = view.window?.windowScene else {
-            finishExitAfterRotation()
-            return
-        }
-        if isScenePortrait {
-            finishExitAfterRotation()
-            return
-        }
-        pendingFinishAfterRotation = true
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
-            self?.finishExitAfterRotation()
-        }
-        // 与进场同口径：不依赖转场回调，主动等场景方向真的变回竖屏（20ms × 30）
-        waitForPortrait(remaining: 30)
-    }
-
-    /// 场景当前是否是竖屏
-    private var isScenePortrait: Bool {
-        guard let scene = view.window?.windowScene else { return true }
-        return scene.interfaceOrientation == .portrait || scene.interfaceOrientation == .portraitUpsideDown
-    }
-
-    /// 主动等待回正完成（先到先得，最长约 600ms）
-    private func waitForPortrait(remaining: Int) {
-        guard pendingFinishAfterRotation else { return }
-        if isScenePortrait || remaining <= 0 {
-            finishExitAfterRotation()
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-            self?.waitForPortrait(remaining: remaining - 1)
-        }
-    }
-
-    /// 阶段三收尾：几何对齐到竖屏坐标后交给浮层做对齐 + 淡出 + 迁移 + 收窗
-    private func finishExitAfterRotation() {
-        guard pendingFinishAfterRotation else { return }
-        pendingFinishAfterRotation = false
-        if let window = view.window, view.bounds.size != window.bounds.size {
-            view.frame = window.bounds
-        }
         onFinishExit?()
     }
-
-    /// 通知系统重新读取方向声明。
-    /// `setNeedsUpdateOfSupportedInterfaceOrientations()` 是 iOS 16+ API，
-    /// 低版本退化为 `attemptRotationToDeviceOrientation()`（本项目最低支持 15.6）。
-    private func refreshInterfaceOrientations() {
-        if #available(iOS 16.0, *) {
-            setNeedsUpdateOfSupportedInterfaceOrientations()
-        } else {
-            UIViewController.attemptRotationToDeviceOrientation()
-        }
-    }
-
-    private var isPortraitLayout: Bool {
-        return view.bounds.height >= view.bounds.width
-    }
-
-    /// 刷新状态栏显隐/样式。
-    /// 放进转场协调器的动画块里，让状态栏的收起与 present/dismiss 动画同时发生，
-    /// 避免"先按旧状态画一帧、再跳变隐藏"的闪动。
-    private func updateStatusBarAppearance() {
-        guard let coordinator = transitionCoordinator else {
-            setNeedsStatusBarAppearanceUpdate()
-            return
-        }
-        UIView.animate(withDuration: coordinator.transitionDuration) {
-            self.setNeedsStatusBarAppearanceUpdate()
-        }
-    }
-
-
 
     private func performDismiss() {
         guard !hasDismissed else { return }
