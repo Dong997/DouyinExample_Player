@@ -208,7 +208,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
         assertMainThread()
         if currentURL == url { return }
 
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer prepare begin player=\(self.debugIdentity), url=\(url.lastPathComponent), oldURL=\(String(describing: self.currentURL?.lastPathComponent)), state=\(String(describing: self.state)), containerSet=\(self.containerView != nil)")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer prepare begin player=\(self.debugIdentity, privacy: .public), url=\(url.lastPathComponent, privacy: .public), oldURL=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), state=\(String(describing: self.state), privacy: .public), containerSet=\(self.containerView != nil, privacy: .public)")
         cleanupPlayerResources(resetState: true)
 
         self.currentURL = url
@@ -221,7 +221,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     /// 重置播放器状态以便复用
     public func reset() {
         assertMainThread()
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer reset player=\(self.debugIdentity), state=\(String(describing: self.state)), url=\(String(describing: self.currentURL?.lastPathComponent)), containerSet=\(self.containerView != nil)")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer reset player=\(self.debugIdentity, privacy: .public), state=\(String(describing: self.state), privacy: .public), url=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), containerSet=\(self.containerView != nil, privacy: .public)")
         preferredForwardBufferFraction = nil
         cleanupPlayerResources(resetState: true)
         containerView = nil
@@ -235,7 +235,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     ///   否则同 URL + player 非空时只会 resume 已经失败的 item，重试不会真正重新拉流。
     public func play(url: URL, originalURL: URL? = nil, in view: UIView, seekTo: TimeInterval? = nil, forceReload: Bool = false) {
         assertMainThread()
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play begin player=\(self.debugIdentity), url=\(url.lastPathComponent), currentURL=\(String(describing: self.currentURL?.lastPathComponent)), sameURL=\(self.currentURL == url), forceReload=\(forceReload), state=\(String(describing: self.state)), oldContainerSet=\(self.containerView != nil), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16)), seek=\(String(describing: seekTo))")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play begin player=\(self.debugIdentity, privacy: .public), url=\(url.lastPathComponent, privacy: .public), currentURL=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), sameURL=\(self.currentURL == url, privacy: .public), forceReload=\(forceReload, privacy: .public), state=\(String(describing: self.state), privacy: .public), oldContainerSet=\(self.containerView != nil, privacy: .public), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16), privacy: .public), seek=\(String(describing: seekTo), privacy: .public)")
 
         if !forceReload, currentURL == url, player != nil {
             updateContainer(view)
@@ -269,7 +269,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
         playerView.isHidden = false
         updateState(.preparing)
         containerView = view
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play attached player=\(self.debugIdentity), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16)), previousContainerSet=\(previousContainer != nil)")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play attached player=\(self.debugIdentity, privacy: .public), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16), privacy: .public), previousContainerSet=\(previousContainer != nil, privacy: .public)")
         if previousContainer !== view {
             multicastDelegate.player(self, didChangeContainerFrom: previousContainer, to: view)
         }
@@ -299,7 +299,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     /// 暂停播放（保留当前进度）
     public func pause() {
         assertMainThread()
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer pause player=\(self.debugIdentity), stateBefore=\(String(describing: self.state)), url=\(String(describing: self.currentURL?.lastPathComponent)), containerSet=\(self.containerView != nil)")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer pause player=\(self.debugIdentity, privacy: .public), stateBefore=\(String(describing: self.state), privacy: .public), url=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), containerSet=\(self.containerView != nil, privacy: .public)")
         player?.pause()
         updateState(.paused)
     }
@@ -308,7 +308,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     /// 会重置状态为 idle，移除 layer 和观察者
     public func stop() {
         assertMainThread()
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer stop player=\(self.debugIdentity), stateBefore=\(String(describing: self.state)), url=\(String(describing: self.currentURL?.lastPathComponent)), containerSet=\(self.containerView != nil)")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer stop player=\(self.debugIdentity, privacy: .public), stateBefore=\(String(describing: self.state), privacy: .public), url=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), containerSet=\(self.containerView != nil, privacy: .public)")
         cleanupPlayerResources(resetState: true)
     }
     
@@ -347,7 +347,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     public func updateContainer(_ view: UIView) {
         assertMainThread()
         let previousContainer = containerView
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer updateContainer begin player=\(self.debugIdentity), state=\(String(describing: self.state)), url=\(String(describing: self.currentURL?.lastPathComponent)), previousContainerSet=\(previousContainer != nil), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16)), alreadyInTarget=\(self.playerView.superview == view)")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer updateContainer begin player=\(self.debugIdentity, privacy: .public), state=\(String(describing: self.state), privacy: .public), url=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), previousContainerSet=\(previousContainer != nil, privacy: .public), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16), privacy: .public), alreadyInTarget=\(self.playerView.superview == view, privacy: .public)")
         
         // 确保 view 的布局已更新
         view.layoutIfNeeded()
@@ -463,7 +463,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
             guard tracksStatus == .loaded,
                   let track = asset.tracks(withMediaType: .video).first else {
                 let message = error?.localizedDescription ?? "tracks not loaded"
-                AppLog.player.warning("DYVideoPlayer tracks load skipped id=\(requestID), status=\(tracksStatus.rawValue), error=\(message)")
+                AppLog.player.warning("DYVideoPlayer tracks load skipped id=\(requestID, privacy: .public), status=\(tracksStatus.rawValue, privacy: .public), error=\(message, privacy: .public)")
                 DispatchQueue.main.async {
                     guard let self = self, self.currentURL == url, self.state == .preparing else { return }
                     self.preparationTimeoutWorkItem?.cancel()
@@ -496,7 +496,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
             } else {
                 playerStatus = -1
             }
-            AppLog.player.error("DYVideoPlayer preparation timeout id=\(requestID), url=\(url.absoluteString), itemStatus=\(itemStatus), timeControlStatus=\(playerStatus), error=\(String(describing: self.playerItem?.error?.localizedDescription))")
+            AppLog.player.error("DYVideoPlayer preparation timeout id=\(requestID, privacy: .public), url=\(url.absoluteString, privacy: .public), itemStatus=\(itemStatus, privacy: .public), timeControlStatus=\(playerStatus, privacy: .public), error=\(String(describing: self.playerItem?.error?.localizedDescription), privacy: .public)")
             self.updateState(.error("Playback preparation timed out"))
         }
         preparationTimeoutWorkItem = workItem
@@ -542,7 +542,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
         let work = { [weak self] in
             guard let self = self else { return }
             guard self.state != newState else { return }
-            AppLog.flicker.info("[FlickerTrace] DYVideoPlayer state player=\(self.debugIdentity), \(String(describing: self.state)) -> \(String(describing: newState)), url=\(String(describing: self.currentURL?.lastPathComponent)), containerSet=\(self.containerView != nil)")
+            AppLog.flicker.info("[FlickerTrace] DYVideoPlayer state player=\(self.debugIdentity, privacy: .public), \(String(describing: self.state), privacy: .public) -> \(String(describing: newState), privacy: .public), url=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), containerSet=\(self.containerView != nil, privacy: .public)")
             self.state = newState
             self.multicastDelegate.player(self, didChangeState: newState)
         }
@@ -556,7 +556,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     /// 统一清理播放器资源和观察者的内部方法
     /// - Parameter resetState: 是否重置状态为 idle 并触发回调
     private func cleanupPlayerResources(resetState: Bool) {
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer cleanup player=\(self.debugIdentity), resetState=\(resetState), state=\(String(describing: self.state)), url=\(String(describing: self.currentURL?.lastPathComponent)), containerSet=\(self.containerView != nil), playerViewSuperviewSet=\(self.playerView.superview != nil)")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer cleanup player=\(self.debugIdentity, privacy: .public), resetState=\(resetState, privacy: .public), state=\(String(describing: self.state), privacy: .public), url=\(String(describing: self.currentURL?.lastPathComponent), privacy: .public), containerSet=\(self.containerView != nil, privacy: .public), playerViewSuperviewSet=\(self.playerView.superview != nil, privacy: .public)")
         // 先移除所有监听
         removePlayerObservers()
         if isRenderingFirstFrame {

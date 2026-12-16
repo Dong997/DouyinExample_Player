@@ -188,7 +188,7 @@ public class VideoPreloadManager: VideoPreloadScheduling {
     ///   - currentIndex: 当前播放项在列表中的位置；传入后优先用于处理重复 URL 场景
     public func updateStrategy(currentURL: URL?, allURLs: [URL], currentIndex: Int? = nil) {
         debounceWorkItem?.cancel()
-        AppLog.preload.debug("Preload update requested currentIndex=\(String(describing: currentIndex)), current=\(currentURL?.lastPathComponent ?? "nil"), allCount=\(allURLs.count)")
+        AppLog.preload.debug("Preload update requested currentIndex=\(String(describing: currentIndex), privacy: .public), current=\(currentURL?.lastPathComponent ?? "nil", privacy: .public), allCount=\(allURLs.count, privacy: .public)")
 
         debounceWorkItem = Task { [weak self] in
             try? await Task.sleep(nanoseconds: self?.debounceIntervalNanos ?? 150_000_000)
@@ -262,9 +262,9 @@ public class VideoPreloadManager: VideoPreloadScheduling {
         self.preloadingUrls = urlSet
         self.preloadURLPriorityOrder = orderedPreloadURLs
         #if DEBUG
-        AppLog.preload.info("Preload window resolved currentIndex=\(String(describing: resolvedCurrentIndex)), current=\(currentURL?.lastPathComponent ?? "nil"), window=\(self.shortURLList(orderedPreloadURLs)), new=\(self.shortURLList(Array(newInWindow))), snapshot=\(self.debugSnapshot.description)")
+        AppLog.preload.info("Preload window resolved currentIndex=\(String(describing: resolvedCurrentIndex), privacy: .public), current=\(currentURL?.lastPathComponent ?? "nil", privacy: .public), window=\(self.shortURLList(orderedPreloadURLs), privacy: .public), new=\(self.shortURLList(Array(newInWindow)), privacy: .public), snapshot=\(self.debugSnapshot.description, privacy: .public)")
         #else
-        AppLog.preload.info("Preload window resolved currentIndex=\(String(describing: resolvedCurrentIndex)), current=\(currentURL?.lastPathComponent ?? "nil"), window=\(self.shortURLList(orderedPreloadURLs)), new=\(self.shortURLList(Array(newInWindow)))")
+        AppLog.preload.info("Preload window resolved currentIndex=\(String(describing: resolvedCurrentIndex), privacy: .public), current=\(currentURL?.lastPathComponent ?? "nil", privacy: .public), window=\(self.shortURLList(orderedPreloadURLs), privacy: .public), new=\(self.shortURLList(Array(newInWindow)), privacy: .public)")
         #endif
         await self.schedulePreloads()
     }
@@ -304,9 +304,9 @@ public class VideoPreloadManager: VideoPreloadScheduling {
             cache.cancelPreload(for: url)
             runningPreloads.remove(url)
             #if DEBUG
-            AppLog.preload.info("Preload cancel outOfWindow url=\(url.lastPathComponent), snapshot=\(self.debugSnapshot.description)")
+            AppLog.preload.info("Preload cancel outOfWindow url=\(url.lastPathComponent, privacy: .public), snapshot=\(self.debugSnapshot.description, privacy: .public)")
             #else
-            AppLog.preload.info("Preload cancel outOfWindow url=\(url.lastPathComponent)")
+            AppLog.preload.info("Preload cancel outOfWindow url=\(url.lastPathComponent, privacy: .public)")
             #endif
         }
 
@@ -319,7 +319,7 @@ public class VideoPreloadManager: VideoPreloadScheduling {
             candidates.append(url)
         }
 
-        AppLog.preload.debug("Preload schedule candidates=\(self.shortURLList(candidates)), running=\(self.shortURLList(Array(self.runningPreloads))), maxConcurrent=\(self.maxConcurrentPreloads)")
+        AppLog.preload.debug("Preload schedule candidates=\(self.shortURLList(candidates), privacy: .public), running=\(self.shortURLList(Array(self.runningPreloads)), privacy: .public), maxConcurrent=\(self.maxConcurrentPreloads, privacy: .public)")
 
         for url in candidates {
             if runningPreloads.count >= maxConcurrentPreloads {
@@ -331,7 +331,7 @@ public class VideoPreloadManager: VideoPreloadScheduling {
             if cache.preload(url: url, length: preloadSize) {
                 totalPreloadRequests += 1
                 runningPreloads.insert(url)
-                AppLog.preload.info("Preload start url=\(url.lastPathComponent), size=\(self.preloadSize), running=\(self.shortURLList(Array(self.runningPreloads)))")
+                AppLog.preload.info("Preload start url=\(url.lastPathComponent, privacy: .public), size=\(self.preloadSize, privacy: .public), running=\(self.shortURLList(Array(self.runningPreloads)), privacy: .public)")
             }
         }
     }
@@ -409,9 +409,9 @@ public class VideoPreloadManager: VideoPreloadScheduling {
                 self.runningPreloads.remove(url)
                 self.markCacheReadyForCurrentPreload(url)
                 #if DEBUG
-                AppLog.preload.info("Preload finished url=\(url.lastPathComponent), snapshot=\(self.debugSnapshot.description)")
+                AppLog.preload.info("Preload finished url=\(url.lastPathComponent, privacy: .public), snapshot=\(self.debugSnapshot.description, privacy: .public)")
                 #else
-                AppLog.preload.info("Preload finished url=\(url.lastPathComponent)")
+                AppLog.preload.info("Preload finished url=\(url.lastPathComponent, privacy: .public)")
                 #endif
             }
             await self.schedulePreloads()
@@ -428,9 +428,9 @@ public class VideoPreloadManager: VideoPreloadScheduling {
                 self.runningPreloads.remove(url)
                 self.invalidateCacheReadinessSnapshot(for: url)
                 #if DEBUG
-                AppLog.preload.warning("Preload failed url=\(url.lastPathComponent), snapshot=\(self.debugSnapshot.description)")
+                AppLog.preload.warning("Preload failed url=\(url.lastPathComponent, privacy: .public), snapshot=\(self.debugSnapshot.description, privacy: .public)")
                 #else
-                AppLog.preload.warning("Preload failed url=\(url.lastPathComponent)")
+                AppLog.preload.warning("Preload failed url=\(url.lastPathComponent, privacy: .public)")
                 #endif
             }
             await self.schedulePreloads()
@@ -471,13 +471,13 @@ public class VideoPreloadManager: VideoPreloadScheduling {
             let newSize = max(minPreloadSize, preloadSize - 512 * 1024)
             if newSize != preloadSize {
                 preloadSize = newSize
-                AppLog.preload.info("Adaptive: Decreased preload size to \(self.preloadSize / 1024 / 1024)MB")
+                AppLog.preload.info("Adaptive: Decreased preload size to \(self.preloadSize / 1024 / 1024, privacy: .public)MB")
             }
         } else if recentSuccessRate > 0.8 {
             let newSize = min(maxPreloadSize, preloadSize + 512 * 1024)
             if newSize != preloadSize {
                 preloadSize = newSize
-                AppLog.preload.info("Adaptive: Increased preload size to \(self.preloadSize / 1024 / 1024)MB")
+                AppLog.preload.info("Adaptive: Increased preload size to \(self.preloadSize / 1024 / 1024, privacy: .public)MB")
             }
         }
     }

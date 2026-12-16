@@ -2,6 +2,7 @@
 /// @brief 统一日志工具 — 基于 OSLog 封装，按 subsystem/category 分类，Release 构建自动降级
 /// @author jscn-app
 /// @date 2025-05-13
+import CoreGraphics
 import os.log
 
 /// 应用统一日志入口
@@ -46,4 +47,21 @@ public enum AppLog {
 
     /// 临时闪烁问题排查日志
     public static let flicker = Logger(subsystem: subsystem, category: "FlickerTrace")
+}
+
+// MARK: - 日志插值辅助
+
+/// `os.Logger` 的插值只支持字符串、整数、浮点、布尔，以及遵循 `CustomStringConvertible` 的类型。
+/// `CGSize` / `CGRect` / `CGPoint` 这类结构体都不满足，直接插值会编译报错：
+/// `Instance method 'appendInterpolation(_:align:privacy:)' requires that 'CGSize' conform to 'CustomStringConvertible'`。
+///
+/// 写法约定：
+/// - 标量（Int / Double / Bool / String）：直接插值；
+/// - `CGSize`：用 `dyLogString`，统一输出 "宽x高"；
+/// - 其他非标量（`CGRect` / `CGPoint` / 数组 / 集合 / 自定义枚举）：用 `String(describing:)`。
+extension CGSize {
+    /// 日志用尺寸字符串，形如 "390x844"
+    var dyLogString: String {
+        return "\(Int(width))x\(Int(height))"
+    }
 }

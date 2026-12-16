@@ -84,7 +84,7 @@ public final class NetworkMonitor: ObservableObject {
                 self.status = status
 
                 if case .disconnected = oldStatus, case .connected = status {
-                    AppLog.network.info("Network recovered: \(String(describing: status))")
+                    AppLog.network.info("Network recovered: \(String(describing: status), privacy: .public)")
                 } else if case .connected = oldStatus, case .disconnected = status {
                     AppLog.network.warning("Network disconnected")
                 }

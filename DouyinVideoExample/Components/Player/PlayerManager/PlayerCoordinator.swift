@@ -197,7 +197,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
               let video = failure.video,
               let containerView = failure.containerView else { return }
 
-        AppLog.player.info("Network recovered, retrying playback at index \(failure.indexPath.item)")
+        AppLog.player.info("Network recovered, retrying playback at index \(failure.indexPath.item, privacy: .public)")
         playVideo(at: failure.indexPath, video: video, containerView: containerView, videos: failure.videos, forceReload: true)
     }
 
@@ -227,11 +227,11 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     ///   - forceReload: 是否强制重建 AVPlayerItem（失败重试 / 网络恢复重试传 true，正常播放传 false 以保留同 URL 快路径）
     func playVideo(at indexPath: IndexPath, video: VideoModel, containerView: UIView, videos: [VideoModel], forceReload: Bool = false) {
         let index = indexPath.item
-        AppLog.flicker.info("[FlickerTrace] Coordinator playVideo begin index=\(index), currentIndex=\(String(describing: self.currentPlayingIndexPath)), currentPlayer=\(self.playerIdentity(self.currentPlayer)), currentPlayerState=\(String(describing: self.currentPlayer.state)), currentContainerSet=\(self.currentPlayer.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent)")
+        AppLog.flicker.info("[FlickerTrace] Coordinator playVideo begin index=\(index, privacy: .public), currentIndex=\(String(describing: self.currentPlayingIndexPath), privacy: .public), currentPlayer=\(self.playerIdentity(self.currentPlayer), privacy: .public), currentPlayerState=\(String(describing: self.currentPlayer.state), privacy: .public), currentContainerSet=\(self.currentPlayer.containerView != nil, privacy: .public), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16), privacy: .public), url=\(video.videoURL.lastPathComponent, privacy: .public)")
 
         // 双播放器交替策略：先暂停上一次延迟暂停的旧播放器（快速连续滑动场景）
         if let pendingPausePlayer = pendingPausePlayer {
-            AppLog.flicker.info("[FlickerTrace] Coordinator pause previous pending player before switch player=\(self.playerIdentity(pendingPausePlayer)), state=\(String(describing: pendingPausePlayer.state))")
+            AppLog.flicker.info("[FlickerTrace] Coordinator pause previous pending player before switch player=\(self.playerIdentity(pendingPausePlayer), privacy: .public), state=\(String(describing: pendingPausePlayer.state), privacy: .public)")
             pendingPausePlayer.pause()
         }
         pendingPausePlayer = nil
@@ -252,29 +252,29 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         let player: DYVideoPlayer
         if let existing = playerMap[index] {
             player = existing
-            AppLog.flicker.info("[FlickerTrace] Coordinator use existing player index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), currentURL=\(String(describing: player.currentURL?.absoluteString)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
+            AppLog.flicker.info("[FlickerTrace] Coordinator use existing player index=\(index, privacy: .public), player=\(self.playerIdentity(player), privacy: .public), state=\(String(describing: player.state), privacy: .public), currentURL=\(String(describing: player.currentURL?.absoluteString), privacy: .public), readyForDisplay=\(player.isReadyForDisplay, privacy: .public), preloadedReady=\(player.isPreloadedAndReady, privacy: .public)")
         } else if let cached = takeFromRecentlyPlayedCache(index: index) {
             // 缓存命中：播放器已加载该视频，直接复用（回滑快速恢复）
             player = cached
             playerMap[index] = player
-            AppLog.flicker.info("[FlickerTrace] Coordinator use recently cached player index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), currentURL=\(String(describing: player.currentURL?.absoluteString)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
+            AppLog.flicker.info("[FlickerTrace] Coordinator use recently cached player index=\(index, privacy: .public), player=\(self.playerIdentity(player), privacy: .public), state=\(String(describing: player.state), privacy: .public), currentURL=\(String(describing: player.currentURL?.absoluteString), privacy: .public), readyForDisplay=\(player.isReadyForDisplay, privacy: .public), preloadedReady=\(player.isPreloadedAndReady, privacy: .public)")
         } else if let acquired = playback.acquirePreloadPlayer() {
             // 池可能回收了 recentlyPlayedCache 中的播放器，清理悬垂引用防止后续误杀
             removeStaleCacheEntries(for: acquired)
             player = acquired
             playerMap[index] = player
-            AppLog.flicker.info("[FlickerTrace] Coordinator acquired pool player index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
+            AppLog.flicker.info("[FlickerTrace] Coordinator acquired pool player index=\(index, privacy: .public), player=\(self.playerIdentity(player), privacy: .public), state=\(String(describing: player.state), privacy: .public), readyForDisplay=\(player.isReadyForDisplay, privacy: .public), preloadedReady=\(player.isPreloadedAndReady, privacy: .public)")
         } else {
             player = currentPlayerInstance
             playerMap[index] = player
-            AppLog.flicker.warning("[FlickerTrace] Coordinator fallback to currentPlayer index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
+            AppLog.flicker.warning("[FlickerTrace] Coordinator fallback to currentPlayer index=\(index, privacy: .public), player=\(self.playerIdentity(player), privacy: .public), state=\(String(describing: player.state), privacy: .public), readyForDisplay=\(player.isReadyForDisplay, privacy: .public), preloadedReady=\(player.isPreloadedAndReady, privacy: .public)")
         }
 
         playback.promoteToCurrent(player)
         subscribe(to: player)
 
         if player.isPlaying(url: video.videoURL), player.containerView !== containerView {
-            AppLog.flicker.info("[FlickerTrace] Coordinator update container before play index=\(index), player=\(self.playerIdentity(player)), oldContainerSet=\(player.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16))")
+            AppLog.flicker.info("[FlickerTrace] Coordinator update container before play index=\(index, privacy: .public), player=\(self.playerIdentity(player), privacy: .public), oldContainerSet=\(player.containerView != nil, privacy: .public), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16), privacy: .public)")
             player.updateContainer(containerView)
         }
 
@@ -282,28 +282,28 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         // 同一实例复用时 play() 内部会 stop() 旧资源，无需延迟
         let isSeamlessSwitch = previousPlayer != nil && previousPlayer !== player
         if isSeamlessSwitch {
-            AppLog.flicker.info("[FlickerTrace] Coordinator defer previous pause previousIndex=\(String(describing: previousIndex)), oldPlayer=\(previousPlayer.map { self.playerIdentity($0) } ?? "nil"), newPlayer=\(self.playerIdentity(player))")
+            AppLog.flicker.info("[FlickerTrace] Coordinator defer previous pause previousIndex=\(String(describing: previousIndex), privacy: .public), oldPlayer=\(previousPlayer.map { self.playerIdentity($0) } ?? "nil", privacy: .public), newPlayer=\(self.playerIdentity(player), privacy: .public)")
             pendingPausePlayer = previousPlayer
         } else {
             if let previousPlayer = previousPlayer {
-                AppLog.flicker.info("[FlickerTrace] Coordinator immediate previous pause previousIndex=\(String(describing: previousIndex)), oldPlayer=\(self.playerIdentity(previousPlayer)), newPlayer=\(self.playerIdentity(player))")
+                AppLog.flicker.info("[FlickerTrace] Coordinator immediate previous pause previousIndex=\(String(describing: previousIndex), privacy: .public), oldPlayer=\(self.playerIdentity(previousPlayer), privacy: .public), newPlayer=\(self.playerIdentity(player), privacy: .public)")
             }
             previousPlayer?.pause()
         }
 
         let resumeTime = resumeTimeStore.resumeTime(for: video.id)
         if resumeTime > 0 {
-            AppLog.player.info("Coordinator request play index=\(index), resumeTime=\(resumeTime), forceReload=\(forceReload)")
+            AppLog.player.info("Coordinator request play index=\(index, privacy: .public), resumeTime=\(resumeTime, privacy: .public), forceReload=\(forceReload, privacy: .public)")
             playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: resumeTime, use: player, forceReload: forceReload)
         } else {
-            AppLog.player.info("Coordinator request play index=\(index), resumeTime=nil, forceReload=\(forceReload)")
+            AppLog.player.info("Coordinator request play index=\(index, privacy: .public), resumeTime=nil, forceReload=\(forceReload, privacy: .public)")
             playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: player, forceReload: forceReload)
         }
 
         // 预加载就绪的播放器已渲染首帧，attach 后画面立即可见
         // 此时可以安全地立即暂停旧播放器（新画面已展示，不会黑屏）
         if isSeamlessSwitch, player.isPreloadedAndReady {
-            AppLog.flicker.info("[FlickerTrace] Coordinator preloaded player ready, pause pending immediately index=\(index), player=\(self.playerIdentity(player))")
+            AppLog.flicker.info("[FlickerTrace] Coordinator preloaded player ready, pause pending immediately index=\(index, privacy: .public), player=\(self.playerIdentity(player), privacy: .public)")
             pendingPausePlayer?.pause()
             pendingPausePlayer = nil
         }
@@ -437,7 +437,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
                     // 移入最近播放缓存而非 stop+reset，回滑时可直接复用
                     recentlyPlayedCache.removeAll { $0.index == key }
                     recentlyPlayedCache.append((index: key, player: p))
-                    AppLog.player.info("Coordinator move player to recentCache index=\(key), player=\(self.playerIdentity(p)), recent=\(self.recentCacheDebugDescription())")
+                    AppLog.player.info("Coordinator move player to recentCache index=\(key, privacy: .public), player=\(self.playerIdentity(p), privacy: .public), recent=\(self.recentCacheDebugDescription(), privacy: .public)")
                 }
             }
         }
@@ -445,7 +445,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         // 淘汰超出容量的缓存条目，stop+reset 归还对象池
         trimRecentlyPlayedCache()
 
-        AppLog.player.info("Coordinator preload policy currentIndex=\(currentIndex), previousIndex=\(String(describing: previousIndex)), predicted=\(String(describing: predictedIndex)), keep=\(self.indexSetDescription(keepIndices)), map=\(self.playerMapDebugDescription()), recent=\(self.recentCacheDebugDescription())")
+        AppLog.player.info("Coordinator preload policy currentIndex=\(currentIndex, privacy: .public), previousIndex=\(String(describing: previousIndex), privacy: .public), predicted=\(String(describing: predictedIndex), privacy: .public), keep=\(self.indexSetDescription(keepIndices), privacy: .public), map=\(self.playerMapDebugDescription(), privacy: .public), recent=\(self.recentCacheDebugDescription(), privacy: .public)")
 
         schedulePlayerPreloadIfNeeded(predictedIndex: predictedIndex, currentIndex: currentIndex, videos: videos)
     }
@@ -480,12 +480,12 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
                 guard let self = self,
                       self.currentPlayingIndexPath?.item == currentIndex,
                       snapshotVideos.indices.contains(predictedIndex) else { return }
-                AppLog.player.info("Coordinator delayed player preload fire currentIndex=\(currentIndex), predicted=\(predictedIndex)")
+                AppLog.player.info("Coordinator delayed player preload fire currentIndex=\(currentIndex, privacy: .public), predicted=\(predictedIndex, privacy: .public)")
                 self.preloadVideo(at: predictedIndex, videos: snapshotVideos)
                 self.pendingPlayerPreloadTask = nil
             }
         }
-        AppLog.player.info("Coordinator delayed player preload scheduled currentIndex=\(currentIndex), predicted=\(predictedIndex)")
+        AppLog.player.info("Coordinator delayed player preload scheduled currentIndex=\(currentIndex, privacy: .public), predicted=\(predictedIndex, privacy: .public)")
     }
 
     /// 淘汰最近播放缓存中超出容量的旧条目
@@ -498,7 +498,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
                 // 播放器已被复用，从缓存中移除条目但不 stop（避免杀死在用播放器）
                 recentlyPlayedCache.remove(at: 0)
             } else {
-                AppLog.player.info("Coordinator evict recentCache index=\(entry.index), player=\(self.playerIdentity(entry.player))")
+                AppLog.player.info("Coordinator evict recentCache index=\(entry.index, privacy: .public), player=\(self.playerIdentity(entry.player), privacy: .public)")
                 entry.player.stop()
                 entry.player.reset()
                 recentlyPlayedCache.remove(at: 0)
@@ -557,7 +557,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         if let cached = takeFromRecentlyPlayedCache(index: index) {
             playerMap[index] = cached
             subscribe(to: cached)
-            AppLog.player.info("Coordinator preload hit recentCache index=\(index), player=\(self.playerIdentity(cached)), map=\(self.playerMapDebugDescription())")
+            AppLog.player.info("Coordinator preload hit recentCache index=\(index, privacy: .public), player=\(self.playerIdentity(cached), privacy: .public), map=\(self.playerMapDebugDescription(), privacy: .public)")
             return
         }
 
@@ -571,7 +571,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         playerMap[index] = player
 
         let video = videos[index]
-        AppLog.player.info("Coordinator preload prepare index=\(index), url=\(video.videoURL.lastPathComponent), player=\(self.playerIdentity(player)), playerState=\(String(describing: player.state)), map=\(self.playerMapDebugDescription())")
+        AppLog.player.info("Coordinator preload prepare index=\(index, privacy: .public), url=\(video.videoURL.lastPathComponent, privacy: .public), player=\(self.playerIdentity(player), privacy: .public), playerState=\(String(describing: player.state), privacy: .public), map=\(self.playerMapDebugDescription(), privacy: .public)")
         playback.preload(originalURL: video.videoURL, use: player)
     }
 
@@ -607,7 +607,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     /// - Returns: 如果有预加载播放器返回该播放器，否则返回 nil
     func bindPreloadedPlayerIfNeeded(at index: Int, containerView: UIView, video: VideoModel) -> DYVideoPlayerSession? {
         guard let player = playerMap[index] else { return nil }
-        AppLog.flicker.info("[FlickerTrace] Coordinator bindPreloadedIfNeeded index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), isPlayingURL=\(player.isPlaying(url: video.videoURL)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady), currentContainerSet=\(player.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16))")
+        AppLog.flicker.info("[FlickerTrace] Coordinator bindPreloadedIfNeeded index=\(index, privacy: .public), player=\(self.playerIdentity(player), privacy: .public), state=\(String(describing: player.state), privacy: .public), isPlayingURL=\(player.isPlaying(url: video.videoURL), privacy: .public), readyForDisplay=\(player.isReadyForDisplay, privacy: .public), preloadedReady=\(player.isPreloadedAndReady, privacy: .public), currentContainerSet=\(player.containerView != nil, privacy: .public), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16), privacy: .public)")
         if player.isPlaying(url: video.videoURL), player.containerView !== containerView {
             player.updateContainer(containerView)
         }
@@ -617,12 +617,12 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     /// 当 Cell 结束显示时，如果是当前播放的视频则暂停
     /// - Parameter indexPath: 视频位置
     func didEndDisplaying(at indexPath: IndexPath) {
-        AppLog.flicker.info("[FlickerTrace] Coordinator didEndDisplaying index=\(indexPath.item), currentIndex=\(String(describing: self.currentPlayingIndexPath)), currentPlayer=\(self.playerIdentity(self.currentPlayer)), currentState=\(String(describing: self.currentPlayer.state)), currentContainerSet=\(self.currentPlayer.containerView != nil)")
+        AppLog.flicker.info("[FlickerTrace] Coordinator didEndDisplaying index=\(indexPath.item, privacy: .public), currentIndex=\(String(describing: self.currentPlayingIndexPath), privacy: .public), currentPlayer=\(self.playerIdentity(self.currentPlayer), privacy: .public), currentState=\(String(describing: self.currentPlayer.state), privacy: .public), currentContainerSet=\(self.currentPlayer.containerView != nil, privacy: .public)")
         if currentPlayingIndexPath == indexPath {
             pendingPlayerPreloadTask?.cancel()
             pendingPlayerPreloadTask = nil
             saveResumeTime(for: indexPath)
-            AppLog.flicker.info("[FlickerTrace] Coordinator didEndDisplaying pauses current index=\(indexPath.item), player=\(self.playerIdentity(self.currentPlayer))")
+            AppLog.flicker.info("[FlickerTrace] Coordinator didEndDisplaying pauses current index=\(indexPath.item, privacy: .public), player=\(self.playerIdentity(self.currentPlayer), privacy: .public)")
             currentPlayer.pause()
             pendingPausePlayer = nil
             currentPlayingIndexPath = nil
@@ -665,7 +665,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
 extension PlayerCoordinator: @preconcurrency DYVideoPlayerDelegate {
 
     func player(_ player: DYVideoPlayerSession, didChangeState state: DYPlayerState) {
-        AppLog.player.info("Coordinator didChangeState state=\(String(describing: state)), isCurrent=\(player === self.currentPlayer), currentIndex=\(String(describing: self.currentPlayingIndexPath)), playerURL=\(String(describing: player.currentURL?.absoluteString))")
+        AppLog.player.info("Coordinator didChangeState state=\(String(describing: state), privacy: .public), isCurrent=\(player === self.currentPlayer, privacy: .public), currentIndex=\(String(describing: self.currentPlayingIndexPath), privacy: .public), playerURL=\(String(describing: player.currentURL?.absoluteString), privacy: .public)")
         // 双播放器交替策略：新播放器进入 .playing 后，安全暂停旧播放器
         // 此时新画面已渲染，暂停旧播放器不会造成黑屏
         if state == .playing, let old = pendingPausePlayer, old !== player {
@@ -688,7 +688,7 @@ extension PlayerCoordinator: @preconcurrency DYVideoPlayerDelegate {
 
     func player(_ player: DYVideoPlayerSession, didFailWithError error: Error?) {
         guard player === currentPlayer, let indexPath = currentPlayingIndexPath else { return }
-        AppLog.player.error("Playback failed at index \(indexPath.item): \(String(describing: error))")
+        AppLog.player.error("Playback failed at index \(indexPath.item, privacy: .public): \(String(describing: error), privacy: .public)")
 
         if let context = lastPlayContext, context.indexPath == indexPath {
             lastFailureInfo = (indexPath: indexPath, video: context.video, containerView: context.containerView, videos: context.videos)
@@ -698,7 +698,7 @@ extension PlayerCoordinator: @preconcurrency DYVideoPlayerDelegate {
 
             if let retryURL = retryHandler.shouldRetry(for: error, currentURL: currentURL, originalURL: originalURL) {
                 let delay = retryHandler.currentBackoffDelay()
-                AppLog.player.info("Scheduling retry in \(delay)s with URL: \(retryURL)")
+                AppLog.player.info("Scheduling retry in \(delay, privacy: .public)s with URL: \(retryURL, privacy: .public)")
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self = self,
                           self.currentPlayingIndexPath == indexPath else { return }

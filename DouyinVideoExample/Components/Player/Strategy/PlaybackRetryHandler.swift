@@ -65,7 +65,7 @@ public class PlaybackRetryHandler {
     /// - Returns: 如果需要重试，返回重试使用的 URL；否则返回 nil
     public func shouldRetry(for error: Error?, currentURL: URL, originalURL: URL) -> URL? {
         guard retryCount < maxRetryCount else {
-            AppLog.retry.warning("Max retry count (\(self.maxRetryCount)) reached, giving up for: \(originalURL)")
+            AppLog.retry.warning("Max retry count (\(self.maxRetryCount, privacy: .public)) reached, giving up for: \(originalURL, privacy: .public)")
             reset()
             return nil
         }
@@ -74,12 +74,12 @@ public class PlaybackRetryHandler {
         let backoffDelay = baseBackoffDelay * pow(backoffMultiplier, Double(retryCount - 1))
 
         if currentURL != originalURL {
-            AppLog.retry.warning("Retry \(self.retryCount)/\(self.maxRetryCount): Proxy URL failed, downgrading to original: \(originalURL), backoff: \(backoffDelay)s")
+            AppLog.retry.warning("Retry \(self.retryCount, privacy: .public)/\(self.maxRetryCount, privacy: .public): Proxy URL failed, downgrading to original: \(originalURL, privacy: .public), backoff: \(backoffDelay, privacy: .public)s")
             cache.addToBlacklist(url: originalURL)
             return originalURL
         }
 
-        AppLog.retry.info("Retry \(self.retryCount)/\(self.maxRetryCount): Retrying original URL: \(originalURL), backoff: \(backoffDelay)s")
+        AppLog.retry.info("Retry \(self.retryCount, privacy: .public)/\(self.maxRetryCount, privacy: .public): Retrying original URL: \(originalURL, privacy: .public), backoff: \(backoffDelay, privacy: .public)s")
         return originalURL
     }
 

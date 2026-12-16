@@ -209,7 +209,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         // 若 plistOrientations 只有 Portrait，说明构建设置覆盖了 Info.plist（会导致无法横屏）。
         // 用 `Any` 打印：构建设置生成的键可能是字符串，源 Info.plist 里是数组，两种都能看到。
         let plistOrientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations").map { "\($0)" } ?? "nil"
-        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations), gateActive=\(orientationGate.isFullscreenActive), declared=\(supportedInterfaceOrientations.rawValue)")
+        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(orientationGate.isFullscreenActive, privacy: .public), declared=\(supportedInterfaceOrientations.rawValue, privacy: .public)")
         // 二次声明：present 完成后窗口才真正可用，这里再触发一次方向刷新
         refreshInterfaceOrientations()
         updateCloseButtonLayout()
@@ -243,8 +243,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             guard let self else { return }
             self.updateCloseButtonLayout()
             // 诊断：确认旋转后容器真的按新 bounds 重排（期望 view/window/容器三者尺寸一致）
+            // os.Logger 插值不支持 CGSize，尺寸统一用 dyLogString 转成 "宽x高"
             let windowSize = self.view.window?.bounds.size ?? .zero
-            AppLog.ui.info("Fullscreen transition done: target=\(size), view=\(self.view.bounds.size), window=\(windowSize), container=\(self.playerContainerView.frame.size), orientation=\(self.currentOrientationMask.rawValue)")
+            AppLog.ui.info("Fullscreen transition done: target=\(size.dyLogString, privacy: .public), view=\(self.view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(self.currentOrientationMask.rawValue, privacy: .public)")
             // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
             if self.pendingDismissAfterRotation, size.height >= size.width {
                 self.performDismiss()
@@ -435,7 +436,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private func pauseForSystemEvent(reason: String) {
         guard player.state == .playing else { return }
         player.pause()
-        AppLog.player.info("Fullscreen paused by system event: \(reason)")
+        AppLog.player.info("Fullscreen paused by system event: \(reason, privacy: .public)")
         showControls(animated: false)
         cancelControlsAutoHide()
     }

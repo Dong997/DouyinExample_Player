@@ -134,7 +134,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
     /// 手动将 URL 加入黑名单 (通常用于播放器报错时)
     public func addToBlacklist(url: URL) {
         manualBlacklistedURLs.insert(url)
-        AppLog.cache.info("URL added to blacklist manually: \(url.lastPathComponent)")
+        AppLog.cache.info("URL added to blacklist manually: \(url.lastPathComponent, privacy: .public)")
     }
 
     /// 检查 URL 是否在黑名单中（含手动和自动黑名单，支持 TTL 过期清理）
@@ -199,7 +199,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
 
         // 返回 true 表示「继续加载」，与 KTVHTTPCache 的 unacceptableContentTypeDisposer 语义一致
         await HTTPMediaCache.setDownloadUnacceptableContentTypeDisposer { url, contentType in
-            AppLog.cache.warning("Unacceptable Content-Type: \(contentType) for URL: \(url.lastPathComponent)")
+            AppLog.cache.warning("Unacceptable Content-Type: \(contentType, privacy: .public) for URL: \(url.lastPathComponent, privacy: .public)")
             return true
         }
     }
@@ -227,11 +227,11 @@ public class VideoCacheManager: NSObject, VideoCaching {
             do {
                 try await HTTPMediaCache.start(port: self.proxyPort)
                 self.isProxyRunning = true
-                AppLog.cache.info("Proxy started successfully on port \(self.proxyPort)")
+                AppLog.cache.info("Proxy started successfully on port \(self.proxyPort, privacy: .public)")
                 return true
             } catch {
                 self.isProxyRunning = false
-                AppLog.cache.error("Proxy start failed: \(error)")
+                AppLog.cache.error("Proxy start failed: \(String(describing: error), privacy: .public)")
                 return false
             }
         }
@@ -256,22 +256,22 @@ public class VideoCacheManager: NSObject, VideoCaching {
     /// - Returns: 代理后的 URL，如果生成失败返回原始 URL
     public func getProxyURL(for originalURL: URL) -> URL {
         if isURLInBlacklist(originalURL) {
-            AppLog.cache.info("URL is in blacklist, using original URL: \(originalURL.lastPathComponent)")
+            AppLog.cache.info("URL is in blacklist, using original URL: \(originalURL.lastPathComponent, privacy: .public)")
             return originalURL
         }
 
         guard isProxyRunning else {
             startIfNeeded()
-            AppLog.cache.warning("Proxy unavailable, using original URL: \(originalURL.lastPathComponent)")
+            AppLog.cache.warning("Proxy unavailable, using original URL: \(originalURL.lastPathComponent, privacy: .public)")
             return originalURL
         }
 
         do {
             let proxyURL = try proxyURLCodec.proxyURL(for: originalURL, bindToLocalhost: true)
-            AppLog.cache.info("Proxy URL resolved original=\(originalURL.absoluteString), proxy=\(proxyURL.absoluteString)")
+            AppLog.cache.info("Proxy URL resolved original=\(originalURL.absoluteString, privacy: .public), proxy=\(proxyURL.absoluteString, privacy: .public)")
             return proxyURL
         } catch {
-            AppLog.cache.warning("Proxy URL generation failed, using original URL: \(originalURL.lastPathComponent), error: \(error)")
+            AppLog.cache.warning("Proxy URL generation failed, using original URL: \(originalURL.lastPathComponent, privacy: .public), error: \(String(describing: error), privacy: .public)")
             return originalURL
         }
     }
@@ -283,7 +283,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
         do {
             return try await HTTPMediaCache.totalCacheLength()
         } catch {
-            AppLog.cache.error("Read total cache length failed: \(error)")
+            AppLog.cache.error("Read total cache length failed: \(String(describing: error), privacy: .public)")
             return 0
         }
     }
@@ -295,7 +295,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
             try await HTTPMediaCache.deleteAllCaches()
             AppLog.cache.info("All caches deleted")
         } catch {
-            AppLog.cache.error("Delete all caches failed: \(error)")
+            AppLog.cache.error("Delete all caches failed: \(String(describing: error), privacy: .public)")
         }
     }
 
@@ -304,7 +304,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
         do {
             try await HTTPMediaCache.deleteCache(for: url)
         } catch {
-            AppLog.cache.error("Delete cache failed: \(url.lastPathComponent), error: \(error)")
+            AppLog.cache.error("Delete cache failed: \(url.lastPathComponent, privacy: .public), error: \(String(describing: error), privacy: .public)")
         }
     }
 
@@ -320,7 +320,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
         do {
             return try await HTTPMediaCache.completeFileURL(for: url)
         } catch {
-            AppLog.cache.error("Read complete file URL failed: \(url.lastPathComponent), error: \(error)")
+            AppLog.cache.error("Read complete file URL failed: \(url.lastPathComponent, privacy: .public), error: \(String(describing: error), privacy: .public)")
             return nil
         }
     }
@@ -333,7 +333,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
             }
             return (item.cachedLength, item.totalLength)
         } catch {
-            AppLog.cache.error("Read cache item failed: \(url.lastPathComponent), error: \(error)")
+            AppLog.cache.error("Read cache item failed: \(url.lastPathComponent, privacy: .public), error: \(String(describing: error), privacy: .public)")
             return (0, 0)
         }
     }
@@ -359,24 +359,24 @@ public class VideoCacheManager: NSObject, VideoCaching {
     @discardableResult
     public func preload(url: URL, length: Int) -> Bool {
         if isURLInBlacklist(url) {
-            AppLog.cache.debug("URL is in blacklist, skip preloading: \(url.lastPathComponent)")
+            AppLog.cache.debug("URL is in blacklist, skip preloading: \(url.lastPathComponent, privacy: .public)")
             return false
         }
 
         guard isProxyRunning else {
             startIfNeeded()
-            AppLog.cache.warning("Proxy unavailable, skip preloading: \(url.lastPathComponent)")
+            AppLog.cache.warning("Proxy unavailable, skip preloading: \(url.lastPathComponent, privacy: .public)")
             return false
         }
 
         let urlString = url.absoluteString
         guard preloads[urlString] == nil else {
-            AppLog.cache.debug("Preload already running: \(url.lastPathComponent), loaders=\(self.preloads.count)")
+            AppLog.cache.debug("Preload already running: \(url.lastPathComponent, privacy: .public), loaders=\(self.preloads.count, privacy: .public)")
             return true
         }
 
         startPreload(for: url, length: length)
-        AppLog.cache.info("Start preloading: \(url.lastPathComponent), range=bytes=0-\(length - 1), activeLoaders=\(self.preloads.count)")
+        AppLog.cache.info("Start preloading: \(url.lastPathComponent, privacy: .public), range=bytes=0-\(length - 1, privacy: .public), activeLoaders=\(self.preloads.count, privacy: .public)")
         return true
     }
 
@@ -411,7 +411,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
                 self.finishPreload(for: url, error: nil)
             } catch is CancellationError {
                 _ = self.preloads.removeValue(forKey: urlString)
-                AppLog.cache.debug("Preload cancelled: \(url.lastPathComponent)")
+                AppLog.cache.debug("Preload cancelled: \(url.lastPathComponent, privacy: .public)")
             } catch {
                 self.finishPreload(for: url, error: error)
             }
@@ -435,7 +435,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
         _ = preloads.removeValue(forKey: url.absoluteString)
 
         if let error {
-            AppLog.cache.error("Preload failed: \(url.lastPathComponent), error: \(error.localizedDescription)")
+            AppLog.cache.error("Preload failed: \(url.lastPathComponent, privacy: .public), error: \(error.localizedDescription, privacy: .public)")
             if isAutoBlacklistEnabled {
                 autoBlacklistedURLs.insert(url)
                 autoBlacklistTimestamps[url] = Date()
@@ -444,7 +444,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
             let userInfo: [AnyHashable: Any] = ["url": url, "error": error]
             NotificationCenter.default.post(name: .videoCacheManagerPreloadFailed, object: self, userInfo: userInfo)
         } else {
-            AppLog.cache.info("Preload finished: \(url.lastPathComponent)")
+            AppLog.cache.info("Preload finished: \(url.lastPathComponent, privacy: .public)")
             delegate?.videoCacheManager(self, didFinishPreloadFor: url)
             let userInfo: [AnyHashable: Any] = ["url": url]
             NotificationCenter.default.post(name: .videoCacheManagerPreloadFinished, object: self, userInfo: userInfo)
@@ -458,7 +458,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
         if case let .running(task) = state {
             task.cancel()
         }
-        AppLog.cache.debug("Cancel preloading: \(url.lastPathComponent)")
+        AppLog.cache.debug("Cancel preloading: \(url.lastPathComponent, privacy: .public)")
     }
 
     /// 取消所有预加载
@@ -470,7 +470,7 @@ public class VideoCacheManager: NSObject, VideoCaching {
             }
         }
         if count > 0 {
-            AppLog.cache.info("Cancel all preloads: count=\(count)")
+            AppLog.cache.info("Cancel all preloads: count=\(count, privacy: .public)")
         }
         preloads.removeAll()
     }

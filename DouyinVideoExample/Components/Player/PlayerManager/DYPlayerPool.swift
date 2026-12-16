@@ -55,7 +55,7 @@ public final class DYPlayerPool {
         }) {
             idle.reset()
             markAsRecentlyUsed(idle)
-            AppLog.player.info("PlayerPool acquire idle player=\(self.playerIdentity(idle)), snapshot=\(self.debugSnapshotDescription)")
+            AppLog.player.info("PlayerPool acquire idle player=\(self.playerIdentity(idle), privacy: .public), snapshot=\(self.debugSnapshotDescription, privacy: .public)")
             return idle
         }
 
@@ -63,7 +63,7 @@ public final class DYPlayerPool {
             let newPlayer = DYVideoPlayer(preparationTimeout: preparationTimeout)
             newPlayer.isLooping = true
             playerPool.append(newPlayer)
-            AppLog.player.info("PlayerPool create preload player=\(self.playerIdentity(newPlayer)), snapshot=\(self.debugSnapshotDescription)")
+            AppLog.player.info("PlayerPool create preload player=\(self.playerIdentity(newPlayer), privacy: .public), snapshot=\(self.debugSnapshotDescription, privacy: .public)")
             return newPlayer
         }
 
@@ -74,7 +74,7 @@ public final class DYPlayerPool {
             pausedVictim.stop()
             pausedVictim.reset()
             markAsRecentlyUsed(pausedVictim)
-            AppLog.player.info("PlayerPool recycle paused player=\(self.playerIdentity(pausedVictim)), snapshot=\(self.debugSnapshotDescription)")
+            AppLog.player.info("PlayerPool recycle paused player=\(self.playerIdentity(pausedVictim), privacy: .public), snapshot=\(self.debugSnapshotDescription, privacy: .public)")
             return pausedVictim
         }
 
@@ -82,7 +82,7 @@ public final class DYPlayerPool {
             victim.stop()
             victim.reset()
             markAsRecentlyUsed(victim)
-            AppLog.player.info("PlayerPool recycle fallback player=\(self.playerIdentity(victim)), snapshot=\(self.debugSnapshotDescription)")
+            AppLog.player.info("PlayerPool recycle fallback player=\(self.playerIdentity(victim), privacy: .public), snapshot=\(self.debugSnapshotDescription, privacy: .public)")
             return victim
         }
 
@@ -90,7 +90,7 @@ public final class DYPlayerPool {
         let newPlayer = DYVideoPlayer(preparationTimeout: preparationTimeout)
         newPlayer.isLooping = true
         playerPool.append(newPlayer)
-        AppLog.player.warning("PlayerPool all instances in use, create overflow player=\(self.playerIdentity(newPlayer)), snapshot=\(self.debugSnapshotDescription)")
+        AppLog.player.warning("PlayerPool all instances in use, create overflow player=\(self.playerIdentity(newPlayer), privacy: .public), snapshot=\(self.debugSnapshotDescription, privacy: .public)")
         return newPlayer
     }
 
@@ -105,7 +105,7 @@ public final class DYPlayerPool {
         if player !== currentPlayer {
             currentPlayer = player
             markAsRecentlyUsed(player)
-            AppLog.player.info("PlayerPool promote current player=\(self.playerIdentity(player)), snapshot=\(self.debugSnapshotDescription)")
+            AppLog.player.info("PlayerPool promote current player=\(self.playerIdentity(player), privacy: .public), snapshot=\(self.debugSnapshotDescription, privacy: .public)")
         }
     }
 

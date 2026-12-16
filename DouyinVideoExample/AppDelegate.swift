@@ -41,7 +41,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
-            AppLog.app.error("AudioSession configuration failed: \(error)")
+            AppLog.app.error("AudioSession configuration failed: \(String(describing: error), privacy: .public)")
         }
     }
 }

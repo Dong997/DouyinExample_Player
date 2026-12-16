@@ -54,7 +54,7 @@ public final class DYPlaybackService {
     public func play(url: URL, in view: UIView, seekTo: TimeInterval? = nil) {
         let p = pool.player
         configure(p)
-        AppLog.player.info("PlaybackService play direct url=\(url.absoluteString), seek=\(String(describing: seekTo)), playerState=\(String(describing: p.state))")
+        AppLog.player.info("PlaybackService play direct url=\(url.absoluteString, privacy: .public), seek=\(String(describing: seekTo), privacy: .public), playerState=\(String(describing: p.state), privacy: .public)")
         p.play(url: url, in: view, seekTo: seekTo)
     }
 
@@ -68,14 +68,14 @@ public final class DYPlaybackService {
         let p: DYVideoPlayerSession = targetPlayer ?? player
         configure(p)
         let proxyURL = cache.getProxyURL(for: originalURL)
-        AppLog.player.info("PlaybackService playWithCache original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), seek=\(String(describing: seekTo)), forceReload=\(forceReload), playerState=\(String(describing: p.state))")
+        AppLog.player.info("PlaybackService playWithCache original=\(originalURL.absoluteString, privacy: .public), resolved=\(proxyURL.absoluteString, privacy: .public), isProxy=\(proxyURL != originalURL, privacy: .public), seek=\(String(describing: seekTo), privacy: .public), forceReload=\(forceReload, privacy: .public), playerState=\(String(describing: p.state), privacy: .public)")
         p.play(url: proxyURL, originalURL: originalURL, in: view, seekTo: seekTo, forceReload: forceReload)
     }
 
     public func preload(originalURL: URL, use targetPlayer: DYVideoPlayer) {
         configure(targetPlayer)
         let proxyURL = cache.getProxyURL(for: originalURL)
-        AppLog.player.info("PlaybackService preload original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), playerState=\(String(describing: targetPlayer.state))")
+        AppLog.player.info("PlaybackService preload original=\(originalURL.absoluteString, privacy: .public), resolved=\(proxyURL.absoluteString, privacy: .public), isProxy=\(proxyURL != originalURL, privacy: .public), playerState=\(String(describing: targetPlayer.state), privacy: .public)")
         targetPlayer.prepare(url: proxyURL, originalURL: originalURL)
     }
 

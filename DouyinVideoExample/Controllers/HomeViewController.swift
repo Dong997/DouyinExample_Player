@@ -212,7 +212,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
             .sink { [weak self] videos in
                 guard let self = self else { return }
                 let currentCount = self.collectionView.numberOfItems(inSection: 0)
-                AppLog.ui.info("Home videos update oldCount=\(currentCount), newCount=\(videos.count), windowReady=\(self.view.window != nil)")
+                AppLog.ui.info("Home videos update oldCount=\(currentCount, privacy: .public), newCount=\(videos.count, privacy: .public), windowReady=\(self.view.window != nil, privacy: .public)")
                
                 self.applyVideoCollectionUpdate(oldCount: currentCount, newCount: videos.count)
             }
@@ -221,7 +221,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         viewModel.$playerState
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                AppLog.ui.info("Home observed playerState=\(String(describing: state)), currentIndex=\(String(describing: self?.viewModel.currentPlayingIndexPath))")
+                AppLog.ui.info("Home observed playerState=\(String(describing: state), privacy: .public), currentIndex=\(String(describing: self?.viewModel.currentPlayingIndexPath), privacy: .public)")
                 self?.updateCurrentCellControlView { controlView in
                     controlView.updateCenterBtnState(state)
                 }
@@ -266,7 +266,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         let video = viewModel.videos[index]
 
         currentPlayingCell = cell
-        AppLog.flicker.info("[FlickerTrace] Home playVideo begin index=\(index), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), cellBounds=\(String(describing: cell.bounds)), containerBounds=\(String(describing: cell.playerContainerView.bounds))")
+        AppLog.flicker.info("[FlickerTrace] Home playVideo begin index=\(index, privacy: .public), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16), privacy: .public), url=\(video.videoURL.lastPathComponent, privacy: .public), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath), privacy: .public), playerState=\(String(describing: self.viewModel.currentPlayer.state), privacy: .public), cellBounds=\(String(describing: cell.bounds), privacy: .public), containerBounds=\(String(describing: cell.playerContainerView.bounds), privacy: .public)")
 
         let preboundPlayer = viewModel.bindPreloadedPlayerIfNeeded(at: index, containerView: cell.playerContainerView)
         let canShowVideoImmediately = preboundPlayer?.isPlayingTargetURL == true && preboundPlayer?.isReadyForDisplay == true
@@ -274,7 +274,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         viewModel.playVideo(at: indexPath, containerView: cell.playerContainerView)
 
         let player = viewModel.currentPlayer
-        AppLog.flicker.info("[FlickerTrace] Home playVideo requested index=\(index), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16)), playerState=\(String(describing: player.state)), playerURL=\(String(describing: player.currentURL?.absoluteString)), originalURL=\(String(describing: player.originalURL?.absoluteString)), playerContainerMatches=\(player.containerView === cell.playerContainerView)")
+        AppLog.flicker.info("[FlickerTrace] Home playVideo requested index=\(index, privacy: .public), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16), privacy: .public), playerState=\(String(describing: player.state), privacy: .public), playerURL=\(String(describing: player.currentURL?.absoluteString), privacy: .public), originalURL=\(String(describing: player.originalURL?.absoluteString), privacy: .public), playerContainerMatches=\(player.containerView === cell.playerContainerView, privacy: .public)")
         if player.isPlaying(url: video.videoURL), player.state == .playing || canShowVideoImmediately {
             // 已有可显示的视频画面时不再盖封面，避免预加载命中后的二次闪烁。
             cell.hideCoverImage(animated: !canShowVideoImmediately)
@@ -341,7 +341,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     @discardableResult
     private func ensureVisibleCenterVideoPlaying(reason: String) -> Bool {
         guard isViewLoaded, view.window != nil, !viewModel.videos.isEmpty else {
-            AppLog.ui.info("Home center playback skipped reason=\(reason), loaded=\(self.isViewLoaded), windowReady=\(self.view.window != nil), videos=\(self.viewModel.videos.count)")
+            AppLog.ui.info("Home center playback skipped reason=\(reason, privacy: .public), loaded=\(self.isViewLoaded, privacy: .public), windowReady=\(self.view.window != nil, privacy: .public), videos=\(self.viewModel.videos.count, privacy: .public)")
             return false
         }
 
@@ -353,7 +353,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         let indexPath = collectionView.indexPathForItem(at: visiblePoint) ?? centeredVisibleIndexPath()
 
         guard let indexPath = indexPath else {
-            AppLog.ui.warning("Home center playback missing indexPath reason=\(reason), point=\(String(describing: visiblePoint)), visibleCount=\(self.collectionView.visibleCells.count)")
+            AppLog.ui.warning("Home center playback missing indexPath reason=\(reason, privacy: .public), point=\(String(describing: visiblePoint), privacy: .public), visibleCount=\(self.collectionView.visibleCells.count, privacy: .public)")
             return false
         }
 
@@ -363,11 +363,11 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         }
 
         let player = viewModel.currentPlayer
-        AppLog.ui.debug("Home center playback reason=\(reason), index=\(indexPath.item), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), userPaused=\(self.isUserPaused), playerState=\(String(describing: player.state))")
+        AppLog.ui.debug("Home center playback reason=\(reason, privacy: .public), index=\(indexPath.item, privacy: .public), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath), privacy: .public), userPaused=\(self.isUserPaused, privacy: .public), playerState=\(String(describing: player.state), privacy: .public)")
 
         if viewModel.currentPlayingIndexPath == indexPath {
             if isUserPaused {
-                AppLog.ui.info("Home center playback skipped by user pause reason=\(reason), index=\(indexPath.item)")
+                AppLog.ui.info("Home center playback skipped by user pause reason=\(reason, privacy: .public), index=\(indexPath.item, privacy: .public)")
                 return true
             }
             // 同一条视频已在播放/准备中就不再重复发起，避免 updateContainer 触发布局后自触发重建
@@ -383,7 +383,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         }
 
         guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else {
-            AppLog.ui.warning("Home center playback missing cell reason=\(reason), index=\(indexPath.item), visibleCount=\(self.collectionView.visibleCells.count)")
+            AppLog.ui.warning("Home center playback missing cell reason=\(reason, privacy: .public), index=\(indexPath.item, privacy: .public), visibleCount=\(self.collectionView.visibleCells.count, privacy: .public)")
             return false
         }
 
@@ -392,7 +392,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         isEnsuringCenterPlayback = true
         defer { isEnsuringCenterPlayback = false }
 
-        AppLog.ui.info("Home center playback start reason=\(reason), index=\(indexPath.item), userPaused=\(self.isUserPaused)")
+        AppLog.ui.info("Home center playback start reason=\(reason, privacy: .public), index=\(indexPath.item, privacy: .public), userPaused=\(self.isUserPaused, privacy: .public)")
         _ = playVideo(at: indexPath, with: cell)
         return true
     }
@@ -452,7 +452,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
             } else {
                 // 兜底：没有任何可承载画面的容器，暂停播放（不能只留声音）
                 viewModel.pauseCurrent()
-                AppLog.ui.error("Fullscreen restore failed: no cell for index \(indexPath.item), playback paused")
+                AppLog.ui.error("Fullscreen restore failed: no cell for index \(indexPath.item, privacy: .public), playback paused")
             }
         }
     }
@@ -471,14 +471,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     /// 优先使用存储的 currentPlayingCell 弱引用，避免 cellForItem(at:) 找不到 Cell
     private func fadeOutCoverImage() {
         if let cell = currentPlayingCell {
-            AppLog.flicker.info("[FlickerTrace] Home fadeOutCoverImage using currentPlayingCell cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16)), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath))")
+            AppLog.flicker.info("[FlickerTrace] Home fadeOutCoverImage using currentPlayingCell cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16), privacy: .public), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath), privacy: .public)")
             cell.hideCoverImage(animated: true)
             return
         }
         // 兜底：弱引用失效时回退到 cellForItem(at:) 查找
         guard let indexPath = viewModel.currentPlayingIndexPath,
               let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else { return }
-        AppLog.flicker.info("[FlickerTrace] Home fadeOutCoverImage fallback index=\(indexPath.item), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16))")
+        AppLog.flicker.info("[FlickerTrace] Home fadeOutCoverImage fallback index=\(indexPath.item, privacy: .public), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16), privacy: .public)")
         cell.hideCoverImage(animated: true)
     }
 
@@ -521,16 +521,16 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
         cell.configure(with: video)
         // UI 配置从组合根贯穿到控制层（预览 seek 节流）
         cell.controlView.previewSeekThrottleInterval = configuration.ui.previewSeekThrottle
-        AppLog.flicker.info("[FlickerTrace] Home cellForItem index=\(indexPath.item), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16))")
+        AppLog.flicker.info("[FlickerTrace] Home cellForItem index=\(indexPath.item, privacy: .public), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16), privacy: .public)")
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         guard let videoCell = cell as? VideoCell else { return }
         let index = indexPath.item
-        AppLog.flicker.info("[FlickerTrace] Home willDisplay index=\(index), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16)), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), contentOffset=\(String(describing: collectionView.contentOffset))")
+        AppLog.flicker.info("[FlickerTrace] Home willDisplay index=\(index, privacy: .public), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16), privacy: .public), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath), privacy: .public), playerState=\(String(describing: self.viewModel.currentPlayer.state), privacy: .public), contentOffset=\(String(describing: collectionView.contentOffset), privacy: .public)")
         if let prebound = viewModel.bindPreloadedPlayerIfNeeded(at: index, containerView: videoCell.playerContainerView) {
-            AppLog.flicker.info("[FlickerTrace] Home willDisplay bound preloaded index=\(index), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16)), playerState=\(String(describing: prebound.session.state)), readyForDisplay=\(prebound.isReadyForDisplay), preloadedReady=\(prebound.isPreloadedAndReady), containerMatches=\(prebound.session.containerView === videoCell.playerContainerView)")
+            AppLog.flicker.info("[FlickerTrace] Home willDisplay bound preloaded index=\(index, privacy: .public), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16), privacy: .public), playerState=\(String(describing: prebound.session.state), privacy: .public), readyForDisplay=\(prebound.isReadyForDisplay, privacy: .public), preloadedReady=\(prebound.isPreloadedAndReady, privacy: .public), containerMatches=\(prebound.session.containerView === videoCell.playerContainerView, privacy: .public)")
             if prebound.isPlayingTargetURL, prebound.isReadyForDisplay {
                 videoCell.hideCoverImage(animated: false)
             }
@@ -540,7 +540,7 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
         }
 
         if viewModel.currentPlayingIndexPath == indexPath, !isUserPaused, viewModel.currentPlayer.state != .playing {
-            AppLog.ui.info("Home willDisplay resumes current index=\(index), state=\(String(describing: self.viewModel.currentPlayer.state))")
+            AppLog.ui.info("Home willDisplay resumes current index=\(index, privacy: .public), state=\(String(describing: self.viewModel.currentPlayer.state), privacy: .public)")
             _ = playVideo(at: indexPath, with: videoCell)
         }
 
@@ -555,19 +555,19 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDecelerating offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
+        AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDecelerating offset=\(String(describing: scrollView.contentOffset), privacy: .public), visible=\(String(describing: self.collectionView.indexPathsForVisibleItems.map(\.item).sorted()), privacy: .public)")
         ensureVisibleCenterVideoPlaying(reason: "didEndDecelerating")
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDragging decelerate=\(decelerate), offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
+        AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDragging decelerate=\(decelerate, privacy: .public), offset=\(String(describing: scrollView.contentOffset), privacy: .public), visible=\(String(describing: self.collectionView.indexPathsForVisibleItems.map(\.item).sorted()), privacy: .public)")
         if !decelerate {
             ensureVisibleCenterVideoPlaying(reason: "didEndDragging")
         }
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndScrollingAnimation offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
+        AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndScrollingAnimation offset=\(String(describing: scrollView.contentOffset), privacy: .public), visible=\(String(describing: self.collectionView.indexPathsForVisibleItems.map(\.item).sorted()), privacy: .public)")
         ensureVisibleCenterVideoPlaying(reason: "didEndScrollingAnimation")
     }
 
@@ -588,7 +588,7 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
     }
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        AppLog.flicker.info("[FlickerTrace] Home didEndDisplaying index=\(indexPath.item), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16)), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state))")
+        AppLog.flicker.info("[FlickerTrace] Home didEndDisplaying index=\(indexPath.item, privacy: .public), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16), privacy: .public), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath), privacy: .public), playerState=\(String(describing: self.viewModel.currentPlayer.state), privacy: .public)")
         viewModel.didEndDisplaying(at: indexPath)
     }
 }
@@ -617,7 +617,7 @@ extension HomeViewController: DYPlayerControlViewDelegate {
     private func togglePlayPauseByUser() {
         viewModel.togglePlayPause()
         isUserPaused = viewModel.currentPlayer.state != .playing
-        AppLog.ui.info("Home user toggled play/pause, isUserPaused=\(self.isUserPaused), state=\(String(describing: self.viewModel.currentPlayer.state))")
+        AppLog.ui.info("Home user toggled play/pause, isUserPaused=\(self.isUserPaused, privacy: .public), state=\(String(describing: self.viewModel.currentPlayer.state), privacy: .public)")
     }
 
     func controlViewDidTapFullscreen(_ controlView: DYPlayerControlView) {
