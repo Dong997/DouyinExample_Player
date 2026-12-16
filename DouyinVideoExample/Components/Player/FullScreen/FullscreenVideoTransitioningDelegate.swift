@@ -86,7 +86,12 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
         return animationDuration
     }
     
-    /// 执行动画：从小窗位置放大并可选旋转到全屏
+    /// 执行动画：从小窗位置放大到全屏。
+    ///
+    /// 与退出对称：直接对**真实的全屏视图**做形变，不再用 `snapshotView`。
+    /// AVPlayerLayer 的画面是独立合成层，视图快照拍不到视频内容，快照只会是一块黑
+    /// （参考项目 AlloyPlayer 的 `FullscreenCoordinator` 也是"真实视图 + frame 动画"，
+    /// 全程没有任何快照）。
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
         guard
             let containerView = transitionContext.containerView as UIView?,
@@ -100,45 +105,51 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
         dimmingView.backgroundColor = .black
         dimmingView.alpha = 0
 
-        let originView = prefersSimpleTransition ? nil : self.originView
-        let originSnapshot = originView?.snapshotView(afterScreenUpdates: false)
-        if let originView, let originSnapshot {
-            originSnapshot.frame = originView.convert(originView.bounds, to: containerView)
-            originSnapshot.layer.masksToBounds = true
-            originSnapshot.layer.cornerCurve = .continuous
-        }
-
-        /// 全屏目标视图填满容器，先设置为透明，待动画结束显示
+        /// 全屏目标视图填满容器
         toView.frame = containerView.bounds
         // 强制横屏时进全屏会伴随一次转屏，转场容器尺寸会在动画中途变化；
         // 用 autoresizing 让目标视图跟着容器走，避免残留一块旧尺寸的黑边。
         toView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        toView.alpha = 0
-        toView.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
+        toView.alpha = 1
 
         containerView.addSubview(dimmingView)
         containerView.addSubview(toView)
-        if let originSnapshot {
-            containerView.addSubview(originSnapshot)
-        }
 
-        let animator = UIViewPropertyAnimator(duration: animationDuration, curve: .easeOut) {
+        // 起点形变：默认只做轻微放大；原 cell 仍可见时从小窗位置开始放大
+        var startTransform = CGAffineTransform(scaleX: 0.985, y: 0.985)
+        if !prefersSimpleTransition, let originView, originView.window != nil {
+            let bounds = containerView.bounds
+            let sourceRect = originView.convert(originView.bounds, to: containerView)
+            let scaleX = bounds.width > 0 ? sourceRect.width / bounds.width : 1
+            let scaleY = bounds.height > 0 ? sourceRect.height / bounds.height : 1
+            startTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
+                .concatenating(
+                    CGAffineTransform(
+                        translationX: sourceRect.midX - bounds.midX,
+                        y: sourceRect.midY - bounds.midY
+                    )
+                )
+            toView.layer.cornerRadius = 12
+            toView.layer.cornerCurve = .continuous
+            toView.layer.masksToBounds = true
+        }
+        toView.transform = startTransform
+
+        UIView.animate(
+            withDuration: animationDuration,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState]
+        ) {
             dimmingView.alpha = 0.55
-            toView.alpha = 1
             toView.transform = .identity
-        }
-        animator.addAnimations({
-            originSnapshot?.alpha = 0
-        }, delayFactor: 0.35)
-        animator.addCompletion { position in
-            let didComplete = position == .end && !transitionContext.transitionWasCancelled
-            originSnapshot?.removeFromSuperview()
+        } completion: { finished in
             dimmingView.removeFromSuperview()
-            toView.alpha = 1
             toView.transform = .identity
-            transitionContext.completeTransition(didComplete)
+            toView.layer.cornerRadius = 0
+            toView.layer.masksToBounds = false
+            toView.alpha = 1
+            transitionContext.completeTransition(finished && !transitionContext.transitionWasCancelled)
         }
-        animator.startAnimation()
     }
 }
 

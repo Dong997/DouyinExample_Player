@@ -96,6 +96,9 @@ class HomeCoordinator: Coordinator {
         originView: UIView,
         onDismiss: @escaping () -> Void
     ) {
+        // 互斥守卫（借鉴参考项目的 isTransitioningFullscreen）：已有全屏页在展示时直接返回，
+        // 避免连点全屏按钮造成重复 present、把方向闸门与转场代理覆盖掉
+        guard navigationController.presentedViewController == nil else { return }
         let fullscreenVC = FullscreenVideoViewController(
             videoURL: videoURL,
             currentTime: currentTime,

@@ -1,160 +1,109 @@
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
-index 3a28f57..c172bdc 100644
+index c172bdc..fcef3cd 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoTransitioningDelegate.swift
-@@ -49,8 +49,7 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
-     func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-         return FullscreenVideoDismissAnimator(
-             originView: originView,
--            fullscreenOrientationMask: fullscreenOrientationMask,
--            prefersSimpleTransition: prefersSimpleTransition
-+            fullscreenOrientationMask: fullscreenOrientationMask
-         )
-     }
- }
-@@ -149,8 +148,6 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
-     private weak var originView: UIView?
-     /// 全屏方向掩码，用于确定横竖屏退出策略
-     private let fullscreenOrientationMask: UIInterfaceOrientationMask
--    /// 是否跳过快照飞回，改用淡出（进全屏会转屏时为 true）
--    private let prefersSimpleTransition: Bool
-     /// 转场动画时长
-     private let animationDuration: TimeInterval = 0.24
-     
-@@ -158,15 +155,12 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
-     /// - Parameters:
-     ///   - originView: 原始小窗视频视图
-     ///   - fullscreenOrientationMask: 当前全屏方向配置
--    ///   - prefersSimpleTransition: 是否跳过快照飞回
-     init(
-         originView: UIView?,
--        fullscreenOrientationMask: UIInterfaceOrientationMask,
--        prefersSimpleTransition: Bool = false
-+        fullscreenOrientationMask: UIInterfaceOrientationMask
-     ) {
-         self.originView = originView
-         self.fullscreenOrientationMask = fullscreenOrientationMask
--        self.prefersSimpleTransition = prefersSimpleTransition
-         super.init()
+@@ -86,7 +86,12 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
+         return animationDuration
      }
      
-@@ -176,7 +170,7 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
-     }
-     
-     /// 执行退出动画：
--    /// - 原 cell 仍可见：快照飞回该 cell 的当前位置（画面随后由退出回调迁回容器）
-+    /// - 原 cell 仍可见：把真实的全屏视图形变到该 cell 的当前位置（画面全程可见，不出现黑帧）
-     /// - 原 cell 已回收/不可见：退化为淡出缩放
+-    /// 执行动画：从小窗位置放大并可选旋转到全屏
++    /// 执行动画：从小窗位置放大到全屏。
++    ///
++    /// 与退出对称：直接对**真实的全屏视图**做形变，不再用 `snapshotView`。
++    /// AVPlayerLayer 的画面是独立合成层，视图快照拍不到视频内容，快照只会是一块黑
++    /// （参考项目 AlloyPlayer 的 `FullscreenCoordinator` 也是"真实视图 + frame 动画"，
++    /// 全程没有任何快照）。
      func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
          guard
-@@ -198,14 +192,26 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
-         containerView.insertSubview(toView, belowSubview: fromView)
-         containerView.insertSubview(dimmingView, belowSubview: fromView)
+             let containerView = transitionContext.containerView as UIView?,
+@@ -100,45 +105,51 @@ final class FullscreenVideoPresentAnimator: NSObject, UIViewControllerAnimatedTr
+         dimmingView.backgroundColor = .black
+         dimmingView.alpha = 0
  
--        // 回到原位置的路径：快照形变到原 cell 当前 frame
--        if !prefersSimpleTransition, let originView, originView.window != nil,
--           let snapshot = fromView.snapshotView(afterScreenUpdates: false) {
-+        // 回到原位置的路径：直接对 fromView 做形变，让它缩到原 cell 当前 frame。
-+        //
-+        // 这里**不能**再用 `snapshotView(afterScreenUpdates:)` 做飞回快照：
-+        // AVPlayerLayer 的画面是独立合成层，不会被视图快照捕获，
-+        // 快照里只剩黑色背景 + 控制层，而快照出现的同时 `fromView.isHidden` 又把真实画面藏了起来，
-+        // 于是"缩回小窗"的这 0.24s 实际上是一整块黑矩形 —— 就是用户看到的"黑一下再消失"。
-+        // 改为对真实视图做 transform：视频层全程可见，且 transform 不触发 Auto Layout，内部布局不会跳。
-+        if let originView, originView.window != nil {
-             let targetFrame = originView.convert(originView.bounds, to: containerView)
--            snapshot.frame = containerView.bounds
--            snapshot.layer.masksToBounds = true
--            containerView.addSubview(snapshot)
--            fromView.isHidden = true
-+            let sourceFrame = fromView.frame
-+            let scaleX = sourceFrame.width > 0 ? targetFrame.width / sourceFrame.width : 1
-+            let scaleY = sourceFrame.height > 0 ? targetFrame.height / sourceFrame.height : 1
-+            let dx = targetFrame.midX - sourceFrame.midX
-+            let dy = targetFrame.midY - sourceFrame.midY
-+            let targetTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
-+                .concatenating(CGAffineTransform(translationX: dx, y: dy))
+-        let originView = prefersSimpleTransition ? nil : self.originView
+-        let originSnapshot = originView?.snapshotView(afterScreenUpdates: false)
+-        if let originView, let originSnapshot {
+-            originSnapshot.frame = originView.convert(originView.bounds, to: containerView)
+-            originSnapshot.layer.masksToBounds = true
+-            originSnapshot.layer.cornerCurve = .continuous
+-        }
+-
+-        /// 全屏目标视图填满容器，先设置为透明，待动画结束显示
++        /// 全屏目标视图填满容器
+         toView.frame = containerView.bounds
+         // 强制横屏时进全屏会伴随一次转屏，转场容器尺寸会在动画中途变化；
+         // 用 autoresizing 让目标视图跟着容器走，避免残留一块旧尺寸的黑边。
+         toView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-        toView.alpha = 0
+-        toView.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
++        toView.alpha = 1
+ 
+         containerView.addSubview(dimmingView)
+         containerView.addSubview(toView)
+-        if let originSnapshot {
+-            containerView.addSubview(originSnapshot)
 +
-+            fromView.layer.cornerRadius = 12
-+            fromView.layer.cornerCurve = .continuous
-+            fromView.layer.masksToBounds = true
- 
-             UIView.animate(
-                 withDuration: animationDuration,
-@@ -213,12 +219,13 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
-                 options: [.curveEaseInOut, .beginFromCurrentState]
-             ) {
-                 dimmingView.alpha = 0
--                snapshot.frame = targetFrame
-+                fromView.transform = targetTransform
-             } completion: { finished in
--                snapshot.removeFromSuperview()
-                 dimmingView.removeFromSuperview()
--                fromView.isHidden = false
-                 transitionContext.completeTransition(finished && !transitionContext.transitionWasCancelled)
-+                fromView.transform = .identity
-+                fromView.layer.cornerRadius = 0
-+                fromView.layer.masksToBounds = false
-             }
-             return
++        // 起点形变：默认只做轻微放大；原 cell 仍可见时从小窗位置开始放大
++        var startTransform = CGAffineTransform(scaleX: 0.985, y: 0.985)
++        if !prefersSimpleTransition, let originView, originView.window != nil {
++            let bounds = containerView.bounds
++            let sourceRect = originView.convert(originView.bounds, to: containerView)
++            let scaleX = bounds.width > 0 ? sourceRect.width / bounds.width : 1
++            let scaleY = bounds.height > 0 ? sourceRect.height / bounds.height : 1
++            startTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
++                .concatenating(
++                    CGAffineTransform(
++                        translationX: sourceRect.midX - bounds.midX,
++                        y: sourceRect.midY - bounds.midY
++                    )
++                )
++            toView.layer.cornerRadius = 12
++            toView.layer.cornerCurve = .continuous
++            toView.layer.masksToBounds = true
          }
-diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index 4f1f323..8597893 100644
---- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-+++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -14,6 +14,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-     private let currentTime: TimeInterval
-     /// 视频宽高比，用于按比例扩展布局
-     private let aspectRatio: Double?
-+    /// 进入全屏前的画面填充方式，退出时恢复，保证列表小窗观感不变
-+    private var gravityBeforeFullscreen: DYVideoGravity = .aspectFit
-     /// 播放器依赖，由外部注入
-     /// 使用 DYVideoPlayerSession 协议，支持容器迁移、URL 比对等全屏场景所需能力
-     private var player: DYVideoPlayerSession
-@@ -191,6 +193,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-         currentSpeed = playback.configuration.playbackRate
-         updateSpeedButtonTitle()
-         registerSystemInterruptionObservers()
-+        gravityBeforeFullscreen = playback.configuration.videoGravity
-         playVideo()
++        toView.transform = startTransform
+ 
+-        let animator = UIViewPropertyAnimator(duration: animationDuration, curve: .easeOut) {
++        UIView.animate(
++            withDuration: animationDuration,
++            delay: 0,
++            options: [.curveEaseOut, .beginFromCurrentState]
++        ) {
+             dimmingView.alpha = 0.55
+-            toView.alpha = 1
+             toView.transform = .identity
+-        }
+-        animator.addAnimations({
+-            originSnapshot?.alpha = 0
+-        }, delayFactor: 0.35)
+-        animator.addCompletion { position in
+-            let didComplete = position == .end && !transitionContext.transitionWasCancelled
+-            originSnapshot?.removeFromSuperview()
++        } completion: { finished in
+             dimmingView.removeFromSuperview()
+-            toView.alpha = 1
+             toView.transform = .identity
+-            transitionContext.completeTransition(didComplete)
++            toView.layer.cornerRadius = 0
++            toView.layer.masksToBounds = false
++            toView.alpha = 1
++            transitionContext.completeTransition(finished && !transitionContext.transitionWasCancelled)
+         }
+-        animator.startAnimation()
      }
+ }
  
-@@ -335,11 +338,20 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-     /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
-     private func beginExit() {
-         guard !isExiting, !hasDismissed else { return }
-+        // 退出开始时的几何只取一次，后面两处判断都用它，避免中途被刷新
-+        let wasPortrait = isPortraitLayout
-         // 时序：先把本页声明改回竖屏（isExiting 让 supportedInterfaceOrientations 变 .portrait），
-         // 紧接着收闸门；两步紧挨着做，避免出现「页面已锁竖屏、App 级还允许横屏」的空交集窗口。
-         isExiting = true
-         orientationGate.exitFullscreen()
-         cancelControlsAutoHide()
-+        // 退出期间只留画面：控制层立刻收掉，避免回正时控件按新安全区重排闪一下
-+        hideControls(animated: false)
-+        // 仍处于横屏时把画面改成铺满：回正过程中屏幕上一直是实时画面（不是快照、也不是遮罩），
-+        // 不会出现"竖屏框 + 上下大黑边"的整屏黑。
-+        if !wasPortrait {
-+            updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
-+        }
-         hideSpeedSelector()
-         if isFastPlayingByLongPress {
-             isFastPlayingByLongPress = false
-@@ -348,7 +360,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-         }
-         refreshInterfaceOrientations()
- 
--        if isPortraitLayout {
-+        if wasPortrait {
-             performDismiss()
-         } else {
-             requestPortraitBeforeDismiss()
-@@ -432,6 +444,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-         dismissFallbackWorkItem = nil
-         dismiss(animated: true) { [weak self] in
-             guard let self else { return }
-+            // 画面已经（或马上）迁回列表小窗：恢复进全屏前的填充方式，小窗观感不变
-+            self.updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
-             self.onDismiss?()
-             self.onDismiss = nil
-         }
+diff --git a/DouyinVideoExample/Coordinators/HomeCoordinator.swift b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
+index 4ce2cc1..9a80a84 100644
+--- a/DouyinVideoExample/Coordinators/HomeCoordinator.swift
++++ b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
+@@ -96,6 +96,9 @@ class HomeCoordinator: Coordinator {
+         originView: UIView,
+         onDismiss: @escaping () -> Void
+     ) {
++        // 互斥守卫（借鉴参考项目的 isTransitioningFullscreen）：已有全屏页在展示时直接返回，
++        // 避免连点全屏按钮造成重复 present、把方向闸门与转场代理覆盖掉
++        guard navigationController.presentedViewController == nil else { return }
+         let fullscreenVC = FullscreenVideoViewController(
+             videoURL: videoURL,
+             currentTime: currentTime,
