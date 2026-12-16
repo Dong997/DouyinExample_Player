@@ -389,11 +389,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         orientationGate.exitFullscreen()
         refreshInterfaceOrientations()
 
-        guard #available(iOS 16.0, *) else {
-            beginShrinkAfterRotation()
-            return
-        }
-        guard let scene = view.window?.windowScene else {
+        guard #available(iOS 16.0, *), let scene = view.window?.windowScene else {
+            // iOS 15：私有 KVC 触发回正（见 rotateWithDeviceOrientation 的说明）
+            pendingExitAfterRotation = true
+            rotateWithDeviceOrientation(to: .portrait)
             beginShrinkAfterRotation()
             return
         }
@@ -461,6 +460,22 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         } else {
             UIViewController.attemptRotationToDeviceOrientation()
         }
+    }
+
+    /// iOS 15 及以下的转屏请求。
+    ///
+    /// 与参考项目 `InterfaceOrientationCoordinator.rotateWithDeviceOrientation` 一致：
+    /// 直接把 `UIDevice.current` 的 `orientation` 键改写，再触发系统重算。
+    /// ⚠️ 注意：`setValue(_:forKey: "orientation")` 是**私有 KVC**，存在 App Store 审核风险，
+    /// 因此只在 iOS 16 以下使用；16+ 一律走 `requestGeometryUpdate` + 轮询。
+    private func rotateWithDeviceOrientation(to orientation: UIInterfaceOrientation) {
+        UIDevice.current.setValue(orientation.rawValue, forKey: "orientation")
+        UIViewController.attemptRotationToDeviceOrientation()
+    }
+
+    /// 系统（设备方向观察者）请求退出全屏
+    func requestExitFromSystem() {
+        beginExit()
     }
 
     /// 当前是否竖屏布局
@@ -565,11 +580,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             return
         }
         // 低版本交回给系统按声明旋转，这里不阻塞进场
-        guard #available(iOS 16.0, *) else {
-            runEntry()
-            return
-        }
-        guard let scene = view.window?.windowScene else {
+        guard #available(iOS 16.0, *), let scene = view.window?.windowScene else {
+            // iOS 15：与参考项目一致，靠 UIDevice 的私有 KVC 触发转屏
+            rotateWithDeviceOrientation(to: .landscapeRight)
             runEntry()
             return
         }

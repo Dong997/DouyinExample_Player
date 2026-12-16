@@ -38,6 +38,10 @@ final class FullscreenOverlayController {
     private var onDismiss: (() -> Void)?
     /// 退出动画进行中，防重入
     private var isDismissing = false
+    /// 设备方向观察者（对齐参考项目：全屏中设备转回竖屏 → 自动退出）
+    private var deviceOrientationObserver: NSObjectProtocol?
+    /// 上一次设备方向，用于识别"转到竖屏"这次跃迁，避免重复触发
+    private var lastDeviceOrientation: UIDeviceOrientation = .unknown
 
     init(
         configuration: PlayerKitConfiguration,
@@ -120,6 +124,8 @@ final class FullscreenOverlayController {
         self.hostWindow = window
         self.originView = originView
         self.onDismiss = onDismiss
+        // 全屏期间观察设备方向：转回竖屏自动退出（列表页不观察，保证锁竖屏）
+        startObservingDeviceOrientation()
         (parent as? FullscreenStatusBarHosting)?.fullscreenStatusBarChild = contentVC
         parent.setNeedsStatusBarAppearanceUpdate()
 
@@ -216,9 +222,44 @@ final class FullscreenOverlayController {
         hostViewController = nil
         originView = nil
         isDismissing = false
+        stopObservingDeviceOrientation()
         // 兜底：任何路径退出都要收闸门（正常路径已在全屏页里收过，这里幂等）
         // 回正已在收缩之前完成（先回正、再收缩，与参考项目一致），这里不再请求方向
         orientationGate.exitFullscreen()
+    }
+
+    // MARK: - 设备方向
+
+    /// 与参考项目 `DeviceOrientationFullscreenController` 同规则：
+    /// 全屏期间设备转回竖屏 → 自动退出。
+    /// 只在浮层存在时观察（列表页锁竖屏，绝不响应方向变化去转窗口）。
+    private func startObservingDeviceOrientation() {
+        guard deviceOrientationObserver == nil else { return }
+        lastDeviceOrientation = UIDevice.current.orientation
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        deviceOrientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification,
+            object: UIDevice.current,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleDeviceOrientationChange() }
+        }
+    }
+
+    private func stopObservingDeviceOrientation() {
+        guard let observer = deviceOrientationObserver else { return }
+        NotificationCenter.default.removeObserver(observer)
+        deviceOrientationObserver = nil
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+    }
+
+    private func handleDeviceOrientationChange() {
+        let orientation = UIDevice.current.orientation
+        defer { lastDeviceOrientation = orientation }
+        guard orientation.isPortrait, !lastDeviceOrientation.isPortrait else { return }
+        guard content != nil, !isDismissing else { return }
+        // 交由全屏页走它自己的"先回正、再收缩"退出序列
+        content?.requestExitFromSystem()
     }
 
     // MARK: - 宿主与坐标

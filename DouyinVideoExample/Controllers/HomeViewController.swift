@@ -11,7 +11,12 @@ import Combine
 /// 5. 通过 Coordinator 处理导航（不直接 push/present）
 class HomeViewController: UIViewController, DYOrientationConfigurable, FullscreenStatusBarHosting {
     /// 全屏浮层的内容页：全屏期间由它声明状态栏与 Home Indicator 偏好
+    /// 当前全屏浮层的内容页（用于状态栏转发，也可作为"是否在全屏"的判定）
     weak var fullscreenStatusBarChild: UIViewController?
+    /// 设备方向观察者：列表内正在播放时设备转横 → 自动进全屏（对齐参考项目规则）
+    private var deviceOrientationObserver: NSObjectProtocol?
+    /// 上一次设备方向，用于识别"转到横屏"这次跃迁
+    private var lastDeviceOrientation: UIDeviceOrientation = .unknown
     /// 状态栏 / Home Indicator 转发给全屏子控制器；没有子控制器时返回 nil，保持本页默认行为
     override var childForStatusBarHidden: UIViewController? { fullscreenStatusBarChild }
     override var childForStatusBarStyle: UIViewController? { fullscreenStatusBarChild }
@@ -135,6 +140,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable, Fullscree
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        startObservingDeviceOrientation()
         ensureVisibleCenterVideoPlaying(reason: "viewDidAppear")
     }
 
@@ -154,10 +160,51 @@ class HomeViewController: UIViewController, DYOrientationConfigurable, Fullscree
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopObservingDeviceOrientation()
         let player = viewModel.currentPlayer
         if let container = player.containerView, container.isDescendant(of: collectionView) {
             player.pause()
         }
+    }
+
+    // MARK: - 设备方向（自动进全屏）
+
+    /// 与参考项目 `DeviceOrientationFullscreenController` 同规则：
+    /// 列表内正在播放 + 设备转到横屏 → 自动进全屏。
+    ///
+    /// 冲突处理：列表页在非全屏状态必须锁竖屏，所以这里**只观察、不转窗口**——
+    /// 收到方向变化的唯一动作是"进入全屏"（进入后由全屏页放开方向闸门），
+    /// 列表自身永远不会因为设备方向而旋转。这是为保证列表锁竖屏加的唯一约束。
+    private func startObservingDeviceOrientation() {
+        guard deviceOrientationObserver == nil else { return }
+        lastDeviceOrientation = UIDevice.current.orientation
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        deviceOrientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification,
+            object: UIDevice.current,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleDeviceOrientationChange() }
+        }
+    }
+
+    private func stopObservingDeviceOrientation() {
+        guard let observer = deviceOrientationObserver else { return }
+        NotificationCenter.default.removeObserver(observer)
+        deviceOrientationObserver = nil
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+    }
+
+    private func handleDeviceOrientationChange() {
+        let orientation = UIDevice.current.orientation
+        defer { lastDeviceOrientation = orientation }
+        // 只认"转到横屏"这一次跃迁，避免同一方向反复触发
+        guard orientation.isLandscape, !lastDeviceOrientation.isLandscape else { return }
+        // 列表页锁竖屏的前提下，只有真正满足"列表内、非全屏、正在播放"才自动进全屏
+        guard view.window != nil, fullscreenStatusBarChild == nil else { return }
+        guard viewModel.playerState == .playing,
+              let indexPath = viewModel.currentPlayingIndexPath else { return }
+        presentFullscreen(for: indexPath)
     }
 
     // MARK: - UI Setup

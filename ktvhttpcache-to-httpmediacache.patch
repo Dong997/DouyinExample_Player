@@ -1,41 +1,208 @@
-diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index ee491cf..87ade77 100644
---- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-+++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -251,15 +251,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-     override func viewDidLayoutSubviews() {
-         super.viewDidLayoutSubviews()
-         updateCloseButtonLayout()
--        // 兜底：几何已经变成目标方向就立刻完成进场。
--        // 系统转屏时宿主控制器未必收到 viewWillTransition，但 bounds 变化一定会走到这里。
--        if pendingEntryAfterRotation, isSceneLandscape {
--            finishPendingEntry()
--        }
--        // 退场兜底：已经回到竖屏就立刻进入收缩阶段
--        if pendingExitAfterRotation, isScenePortrait {
--            beginShrinkAfterRotation()
--        }
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
+index 53325a2..c3b3ce9 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
+@@ -38,6 +38,10 @@ final class FullscreenOverlayController {
+     private var onDismiss: (() -> Void)?
+     /// 退出动画进行中，防重入
+     private var isDismissing = false
++    /// 设备方向观察者（对齐参考项目：全屏中设备转回竖屏 → 自动退出）
++    private var deviceOrientationObserver: NSObjectProtocol?
++    /// 上一次设备方向，用于识别"转到竖屏"这次跃迁，避免重复触发
++    private var lastDeviceOrientation: UIDeviceOrientation = .unknown
+ 
+     init(
+         configuration: PlayerKitConfiguration,
+@@ -120,6 +124,8 @@ final class FullscreenOverlayController {
+         self.hostWindow = window
+         self.originView = originView
+         self.onDismiss = onDismiss
++        // 全屏期间观察设备方向：转回竖屏自动退出（列表页不观察，保证锁竖屏）
++        startObservingDeviceOrientation()
+         (parent as? FullscreenStatusBarHosting)?.fullscreenStatusBarChild = contentVC
+         parent.setNeedsStatusBarAppearanceUpdate()
+ 
+@@ -216,11 +222,46 @@ final class FullscreenOverlayController {
+         hostViewController = nil
+         originView = nil
+         isDismissing = false
++        stopObservingDeviceOrientation()
+         // 兜底：任何路径退出都要收闸门（正常路径已在全屏页里收过，这里幂等）
+         // 回正已在收缩之前完成（先回正、再收缩，与参考项目一致），这里不再请求方向
+         orientationGate.exitFullscreen()
      }
  
-     override func viewSafeAreaInsetsDidChange() {
-@@ -277,10 +268,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-             // os.Logger 插值不支持 CGSize，尺寸统一用 dyLogString 转成 "宽x高"
-             let windowSize = self.view.window?.bounds.size ?? .zero
-             AppLog.ui.info("Fullscreen transition done: target=\(size.dyLogString, privacy: .public), view=\(self.view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(self.currentOrientationMask.rawValue, privacy: .public)")
--            // 强制横屏进场：旋转真实完成后再展开，避免"转完又从变小大"
--            // 转场回调只是"最快路径"，真正的完成判定统一走 finishPendingEntry
--            // （iOS 26 上独立 window 未必收到这个回调）
--            self.finishPendingEntry()
++    // MARK: - 设备方向
++
++    /// 与参考项目 `DeviceOrientationFullscreenController` 同规则：
++    /// 全屏期间设备转回竖屏 → 自动退出。
++    /// 只在浮层存在时观察（列表页锁竖屏，绝不响应方向变化去转窗口）。
++    private func startObservingDeviceOrientation() {
++        guard deviceOrientationObserver == nil else { return }
++        lastDeviceOrientation = UIDevice.current.orientation
++        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
++        deviceOrientationObserver = NotificationCenter.default.addObserver(
++            forName: UIDevice.orientationDidChangeNotification,
++            object: UIDevice.current,
++            queue: .main
++        ) { [weak self] _ in
++            Task { @MainActor in self?.handleDeviceOrientationChange() }
++        }
++    }
++
++    private func stopObservingDeviceOrientation() {
++        guard let observer = deviceOrientationObserver else { return }
++        NotificationCenter.default.removeObserver(observer)
++        deviceOrientationObserver = nil
++        UIDevice.current.endGeneratingDeviceOrientationNotifications()
++    }
++
++    private func handleDeviceOrientationChange() {
++        let orientation = UIDevice.current.orientation
++        defer { lastDeviceOrientation = orientation }
++        guard orientation.isPortrait, !lastDeviceOrientation.isPortrait else { return }
++        guard content != nil, !isDismissing else { return }
++        // 交由全屏页走它自己的"先回正、再收缩"退出序列
++        content?.requestExitFromSystem()
++    }
++
+     // MARK: - 宿主与坐标
+ 
+     /// 取 originView 所在 scene 的 key window（不新建 window，也不读废弃的 UIApplication.keyWindow）
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+index 87ade77..3280738 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+@@ -389,11 +389,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         orientationGate.exitFullscreen()
+         refreshInterfaceOrientations()
+ 
+-        guard #available(iOS 16.0, *) else {
+-            beginShrinkAfterRotation()
+-            return
+-        }
+-        guard let scene = view.window?.windowScene else {
++        guard #available(iOS 16.0, *), let scene = view.window?.windowScene else {
++            // iOS 15：私有 KVC 触发回正（见 rotateWithDeviceOrientation 的说明）
++            pendingExitAfterRotation = true
++            rotateWithDeviceOrientation(to: .portrait)
+             beginShrinkAfterRotation()
+             return
+         }
+@@ -463,6 +462,22 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          }
      }
-     
-@@ -467,6 +454,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-     /// 低版本退化为 `attemptRotationToDeviceOrientation()`（本项目最低支持 15.6）。
-     private func refreshInterfaceOrientations() {
-         if #available(iOS 16.0, *) {
-+            // 与参考项目一致：先让宿主 window 的顶层控制器重读方向声明，再请场景几何更新
-+            view.window?.rootViewController?.dy_topVisibleViewController
-+                .setNeedsUpdateOfSupportedInterfaceOrientations()
-             setNeedsUpdateOfSupportedInterfaceOrientations()
-         } else {
-             UIViewController.attemptRotationToDeviceOrientation()
+ 
++    /// iOS 15 及以下的转屏请求。
++    ///
++    /// 与参考项目 `InterfaceOrientationCoordinator.rotateWithDeviceOrientation` 一致：
++    /// 直接把 `UIDevice.current` 的 `orientation` 键改写，再触发系统重算。
++    /// ⚠️ 注意：`setValue(_:forKey: "orientation")` 是**私有 KVC**，存在 App Store 审核风险，
++    /// 因此只在 iOS 16 以下使用；16+ 一律走 `requestGeometryUpdate` + 轮询。
++    private func rotateWithDeviceOrientation(to orientation: UIInterfaceOrientation) {
++        UIDevice.current.setValue(orientation.rawValue, forKey: "orientation")
++        UIViewController.attemptRotationToDeviceOrientation()
++    }
++
++    /// 系统（设备方向观察者）请求退出全屏
++    func requestExitFromSystem() {
++        beginExit()
++    }
++
+     /// 当前是否竖屏布局
+     private var isPortraitLayout: Bool {
+         return view.bounds.height >= view.bounds.width
+@@ -565,11 +580,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+             return
+         }
+         // 低版本交回给系统按声明旋转，这里不阻塞进场
+-        guard #available(iOS 16.0, *) else {
+-            runEntry()
+-            return
+-        }
+-        guard let scene = view.window?.windowScene else {
++        guard #available(iOS 16.0, *), let scene = view.window?.windowScene else {
++            // iOS 15：与参考项目一致，靠 UIDevice 的私有 KVC 触发转屏
++            rotateWithDeviceOrientation(to: .landscapeRight)
+             runEntry()
+             return
+         }
+diff --git a/DouyinVideoExample/Controllers/HomeViewController.swift b/DouyinVideoExample/Controllers/HomeViewController.swift
+index d0a2284..5f7eac0 100644
+--- a/DouyinVideoExample/Controllers/HomeViewController.swift
++++ b/DouyinVideoExample/Controllers/HomeViewController.swift
+@@ -11,7 +11,12 @@ import Combine
+ /// 5. 通过 Coordinator 处理导航（不直接 push/present）
+ class HomeViewController: UIViewController, DYOrientationConfigurable, FullscreenStatusBarHosting {
+     /// 全屏浮层的内容页：全屏期间由它声明状态栏与 Home Indicator 偏好
++    /// 当前全屏浮层的内容页（用于状态栏转发，也可作为"是否在全屏"的判定）
+     weak var fullscreenStatusBarChild: UIViewController?
++    /// 设备方向观察者：列表内正在播放时设备转横 → 自动进全屏（对齐参考项目规则）
++    private var deviceOrientationObserver: NSObjectProtocol?
++    /// 上一次设备方向，用于识别"转到横屏"这次跃迁
++    private var lastDeviceOrientation: UIDeviceOrientation = .unknown
+     /// 状态栏 / Home Indicator 转发给全屏子控制器；没有子控制器时返回 nil，保持本页默认行为
+     override var childForStatusBarHidden: UIViewController? { fullscreenStatusBarChild }
+     override var childForStatusBarStyle: UIViewController? { fullscreenStatusBarChild }
+@@ -135,6 +140,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable, Fullscree
+ 
+     override func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        startObservingDeviceOrientation()
+         ensureVisibleCenterVideoPlaying(reason: "viewDidAppear")
+     }
+ 
+@@ -154,12 +160,53 @@ class HomeViewController: UIViewController, DYOrientationConfigurable, Fullscree
+ 
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
++        stopObservingDeviceOrientation()
+         let player = viewModel.currentPlayer
+         if let container = player.containerView, container.isDescendant(of: collectionView) {
+             player.pause()
+         }
+     }
+ 
++    // MARK: - 设备方向（自动进全屏）
++
++    /// 与参考项目 `DeviceOrientationFullscreenController` 同规则：
++    /// 列表内正在播放 + 设备转到横屏 → 自动进全屏。
++    ///
++    /// 冲突处理：列表页在非全屏状态必须锁竖屏，所以这里**只观察、不转窗口**——
++    /// 收到方向变化的唯一动作是"进入全屏"（进入后由全屏页放开方向闸门），
++    /// 列表自身永远不会因为设备方向而旋转。这是为保证列表锁竖屏加的唯一约束。
++    private func startObservingDeviceOrientation() {
++        guard deviceOrientationObserver == nil else { return }
++        lastDeviceOrientation = UIDevice.current.orientation
++        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
++        deviceOrientationObserver = NotificationCenter.default.addObserver(
++            forName: UIDevice.orientationDidChangeNotification,
++            object: UIDevice.current,
++            queue: .main
++        ) { [weak self] _ in
++            Task { @MainActor in self?.handleDeviceOrientationChange() }
++        }
++    }
++
++    private func stopObservingDeviceOrientation() {
++        guard let observer = deviceOrientationObserver else { return }
++        NotificationCenter.default.removeObserver(observer)
++        deviceOrientationObserver = nil
++        UIDevice.current.endGeneratingDeviceOrientationNotifications()
++    }
++
++    private func handleDeviceOrientationChange() {
++        let orientation = UIDevice.current.orientation
++        defer { lastDeviceOrientation = orientation }
++        // 只认"转到横屏"这一次跃迁，避免同一方向反复触发
++        guard orientation.isLandscape, !lastDeviceOrientation.isLandscape else { return }
++        // 列表页锁竖屏的前提下，只有真正满足"列表内、非全屏、正在播放"才自动进全屏
++        guard view.window != nil, fullscreenStatusBarChild == nil else { return }
++        guard viewModel.playerState == .playing,
++              let indexPath = viewModel.currentPlayingIndexPath else { return }
++        presentFullscreen(for: indexPath)
++    }
++
+     // MARK: - UI Setup
+ 
+     private func setupUI() {
