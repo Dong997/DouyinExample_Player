@@ -239,6 +239,11 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateCloseButtonLayout()
+        // 兜底：几何已经变成目标方向就立刻完成进场。
+        // 独立 window 在系统转屏时未必收到 viewWillTransition，但 bounds 变化一定会走到这里。
+        if pendingEntryAfterRotation, isSceneLandscape {
+            finishPendingEntry()
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -257,15 +262,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             let windowSize = self.view.window?.bounds.size ?? .zero
             AppLog.ui.info("Fullscreen transition done: target=\(size.dyLogString, privacy: .public), view=\(self.view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(self.playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(self.currentOrientationMask.rawValue, privacy: .public)")
             // 强制横屏进场：旋转真实完成后再展开，避免"转完又从变小大"
-            if self.pendingEntryAfterRotation {
-                self.pendingEntryAfterRotation = false
-                // 对应参考项目的 updateFullscreenContainerFrame()：旋转后容器必须按新 bounds 重新摆位，
-                // 否则展开动画的起点还是旋转前的旧矩形，会先跳一下再放大
-                if let rect = self.entrySourceRectProvider?() {
-                    self.prepareEntry(from: rect)
-                }
-                self.runEntry()
-            }
+            // 转场回调只是"最快路径"，真正的完成判定统一走 finishPendingEntry
+            // （iOS 26 上独立 window 未必收到这个回调）
+            self.finishPendingEntry()
             // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
             if self.pendingDismissAfterRotation, size.height >= size.width {
                 self.performDismiss()
@@ -530,11 +529,49 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { [weak self] error in
             guard let self else { return }
             AppLog.ui.error("Fullscreen entry rotate failed: \(String(describing: error), privacy: .public)")
-            // 转屏失败也必须把进场跑完，否则容器会停在小窗位置（画面看起来"没进全屏"）
-            guard self.pendingEntryAfterRotation else { return }
-            self.pendingEntryAfterRotation = false
-            self.runEntry()
+            // 系统拒绝/窗口不可用：立刻按当前几何完成进场，不能卡在"容器还在小窗位置"
+            self.finishPendingEntry()
         }
+        // 关键：不能只依赖 viewWillTransition。
+        // iOS 26 上给"刚创建并刚显示的独立 window"做几何更新时，rootViewController 不一定会收到
+        // viewWillTransition(to:with:)，容器就会永远停在进场起点（画面缩在左上角、其余全黑）。
+        // 参考项目 AlloyPlayer 的 InterfaceOrientationCoordinator 同样不信任转场回调，
+        // 而是用 waitForOrientation 主动等场景方向真正变成目标值（20ms × 30 上限）。
+        waitForLandscape(remaining: 30)
+    }
+
+    /// 场景当前是否已经是横向
+    private var isSceneLandscape: Bool {
+        guard let scene = view.window?.windowScene else { return false }
+        return scene.interfaceOrientation == .landscapeLeft || scene.interfaceOrientation == .landscapeRight
+    }
+
+    /// 主动等待转屏完成（先到先得，最长约 600ms，与参考项目同口径）
+    private func waitForLandscape(remaining: Int) {
+        guard pendingEntryAfterRotation else { return }
+        if isSceneLandscape || remaining <= 0 {
+            finishPendingEntry()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            self?.waitForLandscape(remaining: remaining - 1)
+        }
+    }
+
+    /// 转屏完成（或超时/失败）后的收尾：按新几何重取起点 → 展开。
+    /// 对应参考项目 rotate 之后的 updateFullscreenContainerFrame()。
+    private func finishPendingEntry() {
+        guard pendingEntryAfterRotation else { return }
+        pendingEntryAfterRotation = false
+        // 窗口刚建好时 rootVC 的 view 可能还停留在旧尺寸：先把几何对齐到 window，
+        // 否则起点矩形会按旧 bounds 换算，容器尺寸/坐标全错（真机上表现为画面缩小且侧转）
+        if let window = view.window, view.bounds.size != window.bounds.size {
+            view.frame = window.bounds
+        }
+        if let rect = entrySourceRectProvider?() {
+            prepareEntry(from: rect)
+        }
+        runEntry()
     }
 
     /// 摘掉容器的四边约束，切到 frame 模式
