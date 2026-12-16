@@ -1,6 +1,21 @@
 import Foundation
 import os.log
 
+/// 预加载调度门面。
+///
+/// 业务层（`HomeViewModel`）只需要「按当前播放位置更新预加载窗口」这一件事，
+/// 因此协议只暴露这一个方法；预加载统计、自适应策略、取消等能力仍留在
+/// `VideoPreloadManager` 上，由同层代码使用。
+@MainActor
+protocol VideoPreloadScheduling: AnyObject {
+    /// 更新预加载策略（内部防抖，快速滑动只执行最后一次）
+    /// - Parameters:
+    ///   - currentURL: 当前正在播放的视频 URL
+    ///   - allURLs: 当前列表的所有视频 URL
+    ///   - currentIndex: 当前播放项在列表中的位置
+    func updateStrategy(currentURL: URL?, allURLs: [URL], currentIndex: Int?)
+}
+
 /// 视频预加载策略管理器
 /// 负责计算预加载窗口，调用 VideoCacheManager 执行实际的预加载/取消操作
 /// 完全与具体播放器解耦；预加载任务通过注入的 `VideoCacheManager` 执行。
@@ -10,7 +25,7 @@ import os.log
 /// 与 VideoCacheManager 保持一致的并发模型，避免跨 actor 调用问题。
 /// 内置防抖机制，快速滑动时合并多次 updateStrategy 调用。
 @MainActor
-public class VideoPreloadManager {
+public class VideoPreloadManager: VideoPreloadScheduling {
 
     /// 当前字节级预加载状态快照，便于调试预加载窗口、并发任务和命中率。
     public struct DebugSnapshot: CustomStringConvertible {

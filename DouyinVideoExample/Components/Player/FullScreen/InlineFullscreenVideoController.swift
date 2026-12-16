@@ -5,6 +5,12 @@ import UIKit
 final class InlineFullscreenVideoController: NSObject {
 
     private weak var player: DYVideoPlayerSession?
+
+    /// 事件订阅句柄：置 nil 即注销，避免全屏退出后仍收到播放器事件
+    private var playerSubscription: DYVideoPlayerSubscription?
+
+    /// 交互侧配置（控件自动隐藏时长），由列表层（HomeViewController）注入
+    var uiConfiguration: PlayerKitConfiguration.UI = .init()
     private weak var originView: UIView?
     private weak var window: UIWindow?
 
@@ -89,7 +95,7 @@ final class InlineFullscreenVideoController: NSObject {
 
         player.setVideoGravity(.aspectFit)
         player.updateContainer(playerContainerView)
-        player.multicastDelegate.add(self)
+        playerSubscription = player.multicastDelegate.subscribe(self)
         updateProgress(currentTime: player.currentTime, totalTime: player.duration)
 
         animateEnter()
@@ -157,7 +163,7 @@ final class InlineFullscreenVideoController: NSObject {
                 player.resume()
             }
         }
-        player?.multicastDelegate.remove(self)
+        playerSubscription = nil
         controlsAutoHideTimer?.invalidate()
 
         overlayView?.removeFromSuperview()
@@ -270,7 +276,7 @@ final class InlineFullscreenVideoController: NSObject {
 
     private func scheduleControlsAutoHide() {
         cancelControlsAutoHide()
-        let timer = Timer(timeInterval: 3.0, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: uiConfiguration.controlsAutoHide, repeats: false) { [weak self] _ in
             self?.hideOverlayControls(animated: true)
         }
         controlsAutoHideTimer = timer

@@ -55,8 +55,8 @@ class HomeViewModel: ObservableObject {
     /// 播放器协调器（依赖协议，不依赖具体实现）
     private let coordinator: PlaybackCoordinating
 
-    /// 预加载管理器
-    private let preloadManager: VideoPreloadManager
+    /// 预加载调度（协议；业务层不需要知道自适应策略与统计实现）
+    private let preloadManager: VideoPreloadScheduling
 
     /// 播放恢复时间存储（与 PlayerCoordinator 共享同一实例）
     let resumeTimeStore: ResumeTimeStore
@@ -78,7 +78,7 @@ class HomeViewModel: ObservableObject {
     ///   - resumeTimeStore: 播放恢复时间存储
     init(
         coordinator: PlaybackCoordinating,
-        preloadManager: VideoPreloadManager,
+        preloadManager: VideoPreloadScheduling,
         resumeTimeStore: ResumeTimeStore
     ) {
         self.coordinator = coordinator

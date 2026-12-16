@@ -15,6 +15,7 @@ class HomeCoordinator: Coordinator {
     private let viewModel: HomeViewModel
     private let playback: DYPlaybackCoordinating
     private let videoCache: VideoCaching
+    private let configuration: PlayerKitConfiguration
 
     private var fullscreenTransitioningDelegate: FullscreenVideoTransitioningDelegate?
 
@@ -23,16 +24,22 @@ class HomeCoordinator: Coordinator {
         navigationController: UINavigationController,
         viewModel: HomeViewModel,
         playback: DYPlaybackCoordinating,
-        videoCache: VideoCaching
+        videoCache: VideoCaching,
+        configuration: PlayerKitConfiguration = .default
     ) {
         self.navigationController = navigationController
         self.viewModel = viewModel
         self.playback = playback
         self.videoCache = videoCache
+        self.configuration = configuration
     }
 
     func start() {
-        let homeVC = HomeViewController(viewModel: viewModel, videoCache: videoCache)
+        let homeVC = HomeViewController(
+            viewModel: viewModel,
+            videoCache: videoCache,
+            configuration: configuration
+        )
         homeVC.coordinator = self
         navigationController.viewControllers = [homeVC]
     }
@@ -88,7 +95,8 @@ class HomeCoordinator: Coordinator {
             aspectRatio: aspectRatio,
             fullscreenOrientationMask: orientationMask,
             player: player,
-            playback: playback
+            playback: playback,
+            uiConfiguration: configuration.ui
         )
         fullscreenVC.onDismiss = { [weak self] in
             self?.fullscreenTransitioningDelegate = nil

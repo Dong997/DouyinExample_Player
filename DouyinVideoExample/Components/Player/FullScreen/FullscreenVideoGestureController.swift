@@ -24,6 +24,8 @@ final class FullscreenVideoGestureController: NSObject {
 
     private weak var hostView: UIView?
     private let hudView: FullscreenGestureHUDView
+    /// 手势方向判定的速度阈值（pt/s），由 `PlayerKitConfiguration.UI.gestureSpeedThreshold` 注入
+    private let speedThreshold: CGFloat
     private var panGesture: UIPanGestureRecognizer?
     private var activeKind: FullscreenVideoGestureKind?
     private var startBrightness: CGFloat = UIScreen.main.brightness
@@ -35,8 +37,9 @@ final class FullscreenVideoGestureController: NSObject {
         activeKind != nil
     }
 
-    init(hudView: FullscreenGestureHUDView) {
+    init(hudView: FullscreenGestureHUDView, speedThreshold: CGFloat = PlayerKitConfiguration.default.ui.gestureSpeedThreshold) {
         self.hudView = hudView
+        self.speedThreshold = speedThreshold
         super.init()
     }
 
@@ -83,7 +86,7 @@ final class FullscreenVideoGestureController: NSObject {
     private func resolveKind(location: CGPoint, velocity: CGPoint, duration: Double) -> FullscreenVideoGestureKind? {
         let horizontalSpeed = abs(velocity.x)
         let verticalSpeed = abs(velocity.y)
-        guard max(horizontalSpeed, verticalSpeed) > 40 else {
+        guard max(horizontalSpeed, verticalSpeed) > speedThreshold else {
             return nil
         }
         if horizontalSpeed > verticalSpeed {
@@ -179,7 +182,7 @@ extension FullscreenVideoGestureController: UIGestureRecognizerDelegate {
             return true
         }
         let velocity = panGesture.velocity(in: hostView)
-        guard max(abs(velocity.x), abs(velocity.y)) > 40 else {
+        guard max(abs(velocity.x), abs(velocity.y)) > speedThreshold else {
             return false
         }
         let location = panGesture.location(in: hostView)

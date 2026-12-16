@@ -1,6 +1,39 @@
 import Foundation
 import UIKit
 
+/// 播放器事件订阅句柄。
+///
+/// 用法：`let token = player.multicastDelegate.subscribe(self)`，持有方保存 token；
+/// token 释放（持有方销毁、或主动置 nil / `cancel()`）即自动从多播注销，
+/// 从根上消除「漏一次 remove 导致事件打到已销毁页面」的问题。
+/// 幂等：重复 `subscribe` 不会重复注册（底层 `add` 本身幂等），`cancel` 可重复调用。
+public final class DYVideoPlayerSubscription {
+
+    private weak var center: DYVideoPlayerMulticastDelegate?
+    private weak var subscriber: DYVideoPlayerDelegate?
+    private var isCancelled = false
+
+    init(center: DYVideoPlayerMulticastDelegate, subscriber: DYVideoPlayerDelegate) {
+        self.center = center
+        self.subscriber = subscriber
+    }
+
+    /// 主动注销（幂等）
+    public func cancel() {
+        guard !isCancelled else { return }
+        isCancelled = true
+        if let subscriber = subscriber {
+            center?.remove(subscriber)
+        }
+        center = nil
+        subscriber = nil
+    }
+
+    deinit {
+        cancel()
+    }
+}
+
 /// 播放器多播委托中心
 /// 替代单一 delegate 模式，允许多个订阅者同时接收播放器事件
 /// 订阅者以弱引用持有，不会造成循环引用
@@ -21,6 +54,17 @@ public class DYVideoPlayerMulticastDelegate: DYVideoPlayerDelegate {
     public init() {}
 
     // MARK: - Subscribe / Unsubscribe
+
+    /// 订阅事件并返回句柄（推荐入口）。
+    ///
+    /// 句柄释放即自动注销，调用方无需再手写 `remove`；重复订阅同一订阅者不会重复注册。
+    /// - Parameter subscriber: 遵循 DYVideoPlayerDelegate 的订阅者
+    /// - Returns: 订阅句柄，持有期间有效
+    @discardableResult
+    public func subscribe(_ subscriber: DYVideoPlayerDelegate) -> DYVideoPlayerSubscription {
+        add(subscriber)
+        return DYVideoPlayerSubscription(center: self, subscriber: subscriber)
+    }
 
     /// 添加订阅者
     /// 如果该订阅者已存在，不会重复添加

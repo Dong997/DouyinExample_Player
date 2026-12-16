@@ -2843,10 +2843,41 @@ index ed6b5bb..136dcdd 100644
      }
  }
 diff --git a/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift b/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
-index 9e141c6..aedc115 100644
+index 9e141c6..e327487 100644
 --- a/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
 +++ b/DouyinVideoExample/Components/Player/Cache/VideoPreloadManager.swift
-@@ -45,16 +45,17 @@ public class VideoPreloadManager {
+@@ -1,6 +1,21 @@
+ import Foundation
+ import os.log
+ 
++/// 预加载调度门面。
++///
++/// 业务层（`HomeViewModel`）只需要「按当前播放位置更新预加载窗口」这一件事，
++/// 因此协议只暴露这一个方法；预加载统计、自适应策略、取消等能力仍留在
++/// `VideoPreloadManager` 上，由同层代码使用。
++@MainActor
++protocol VideoPreloadScheduling: AnyObject {
++    /// 更新预加载策略（内部防抖，快速滑动只执行最后一次）
++    /// - Parameters:
++    ///   - currentURL: 当前正在播放的视频 URL
++    ///   - allURLs: 当前列表的所有视频 URL
++    ///   - currentIndex: 当前播放项在列表中的位置
++    func updateStrategy(currentURL: URL?, allURLs: [URL], currentIndex: Int?)
++}
++
+ /// 视频预加载策略管理器
+ /// 负责计算预加载窗口，调用 VideoCacheManager 执行实际的预加载/取消操作
+ /// 完全与具体播放器解耦；预加载任务通过注入的 `VideoCacheManager` 执行。
+@@ -10,7 +25,7 @@ import os.log
+ /// 与 VideoCacheManager 保持一致的并发模型，避免跨 actor 调用问题。
+ /// 内置防抖机制，快速滑动时合并多次 updateStrategy 调用。
+ @MainActor
+-public class VideoPreloadManager {
++public class VideoPreloadManager: VideoPreloadScheduling {
+ 
+     /// 当前字节级预加载状态快照，便于调试预加载窗口、并发任务和命中率。
+     public struct DebugSnapshot: CustomStringConvertible {
+@@ -45,16 +60,17 @@ public class VideoPreloadManager {
      /// 是否启用自适应预加载策略预留开关，目前仅作为配置占位
      public var isAdaptivePreloadEnabled: Bool = true
  
@@ -2871,7 +2902,7 @@ index 9e141c6..aedc115 100644
  
      private let minPreloadSize = 1 * 1024 * 1024
      private let maxPreloadSize = 5 * 1024 * 1024
-@@ -76,8 +77,8 @@ public class VideoPreloadManager {
+@@ -76,8 +92,8 @@ public class VideoPreloadManager {
      /// 防抖工作项，快速滑动时合并多次 updateStrategy 调用
      private var debounceWorkItem: Task<Void, Never>?
  
@@ -2882,7 +2913,7 @@ index 9e141c6..aedc115 100644
  
      /// 发起预加载请求的总次数（不含命中缓存的情况）
      public private(set) var totalPreloadRequests: Int = 0
-@@ -143,10 +144,20 @@ public class VideoPreloadManager {
+@@ -143,10 +159,20 @@ public class VideoPreloadManager {
  
      /// - Parameters:
      ///   - cache: 执行实际预加载 / 取消 / 查询缓存的实例，应与播放链路使用同一 `VideoCacheManager`。
@@ -2905,7 +2936,7 @@ index 9e141c6..aedc115 100644
          notificationCenter.addObserver(self, selector: #selector(handlePreloadFinished(_:)), name: .videoCacheManagerPreloadFinished, object: nil)
          notificationCenter.addObserver(self, selector: #selector(handlePreloadFailed(_:)), name: .videoCacheManagerPreloadFailed, object: nil)
      }
-@@ -167,12 +178,12 @@ public class VideoPreloadManager {
+@@ -167,12 +193,12 @@ public class VideoPreloadManager {
          debounceWorkItem = Task { [weak self] in
              try? await Task.sleep(nanoseconds: self?.debounceIntervalNanos ?? 150_000_000)
              guard !Task.isCancelled else { return }
@@ -2920,7 +2951,7 @@ index 9e141c6..aedc115 100644
          self.currentAllURLs = allURLs
          self.pruneCacheReadinessSnapshots(keeping: Set(allURLs))
  
-@@ -228,7 +239,7 @@ public class VideoPreloadManager {
+@@ -228,7 +254,7 @@ public class VideoPreloadManager {
  
          let newInWindow = urlSet.subtracting(previousWindow)
          for url in newInWindow {
@@ -2929,7 +2960,7 @@ index 9e141c6..aedc115 100644
                  self.totalPreloadHits += 1
              }
          }
-@@ -240,7 +251,7 @@ public class VideoPreloadManager {
+@@ -240,7 +266,7 @@ public class VideoPreloadManager {
          #else
          AppLog.preload.info("Preload window resolved currentIndex=\(String(describing: resolvedCurrentIndex)), current=\(currentURL?.lastPathComponent ?? "nil"), window=\(self.shortURLList(orderedPreloadURLs)), new=\(self.shortURLList(Array(newInWindow)))")
          #endif
@@ -2938,7 +2969,7 @@ index 9e141c6..aedc115 100644
      }
  
      private func resolveCurrentIndex(currentURL: URL?, allURLs: [URL], currentIndex: Int?) -> Int? {
-@@ -271,7 +282,8 @@ public class VideoPreloadManager {
+@@ -271,7 +297,8 @@ public class VideoPreloadManager {
      }
  
      /// 调度预加载任务：取消越界的，启动窗口内的，遵守并发限制
@@ -2948,7 +2979,7 @@ index 9e141c6..aedc115 100644
          let toCancel = runningPreloads.subtracting(preloadingUrls)
          for url in toCancel {
              cache.cancelPreload(for: url)
-@@ -283,10 +295,13 @@ public class VideoPreloadManager {
+@@ -283,10 +310,13 @@ public class VideoPreloadManager {
              #endif
          }
  
@@ -2966,7 +2997,7 @@ index 9e141c6..aedc115 100644
          }
  
          AppLog.preload.debug("Preload schedule candidates=\(self.shortURLList(candidates)), running=\(self.shortURLList(Array(self.runningPreloads))), maxConcurrent=\(self.maxConcurrentPreloads)")
-@@ -295,6 +310,8 @@ public class VideoPreloadManager {
+@@ -295,6 +325,8 @@ public class VideoPreloadManager {
              if runningPreloads.count >= maxConcurrentPreloads {
                  break
              }
@@ -2975,7 +3006,7 @@ index 9e141c6..aedc115 100644
  
              if cache.preload(url: url, length: preloadSize) {
                  totalPreloadRequests += 1
-@@ -321,18 +338,18 @@ public class VideoPreloadManager {
+@@ -321,18 +353,18 @@ public class VideoPreloadManager {
      }
  
      /// 清理所有磁盘缓存
@@ -2999,7 +3030,7 @@ index 9e141c6..aedc115 100644
          let now = Date()
          if let snapshot = cacheReadinessSnapshots[url],
             snapshot.requiredLength == preloadSize,
-@@ -340,7 +357,10 @@ public class VideoPreloadManager {
+@@ -340,7 +372,10 @@ public class VideoPreloadManager {
              return snapshot.isReady
          }
  
@@ -3011,7 +3042,7 @@ index 9e141c6..aedc115 100644
          cacheReadinessSnapshots[url] = CacheReadinessSnapshot(
              requiredLength: preloadSize,
              isReady: isReady,
-@@ -379,7 +399,7 @@ public class VideoPreloadManager {
+@@ -379,7 +414,7 @@ public class VideoPreloadManager {
                  AppLog.preload.info("Preload finished url=\(url.lastPathComponent)")
                  #endif
              }
@@ -3020,7 +3051,7 @@ index 9e141c6..aedc115 100644
              self.checkAndAdjustPreloadSize()
          }
      }
-@@ -398,7 +418,7 @@ public class VideoPreloadManager {
+@@ -398,7 +433,7 @@ public class VideoPreloadManager {
                  AppLog.preload.warning("Preload failed url=\(url.lastPathComponent)")
                  #endif
              }
@@ -3030,9 +3061,18 @@ index 9e141c6..aedc115 100644
          }
      }
 diff --git a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
-index 2f5cb9d..ec48c10 100644
+index 2f5cb9d..92cd829 100644
 --- a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
 +++ b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
+@@ -14,7 +14,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
+     // MARK: - Public Properties
+     
+     /// 播放器回调代理（向后兼容，设置时自动同步到 multicastDelegate）
+-    /// 新代码建议直接使用 multicastDelegate.add() 订阅
++    /// 新代码请使用 `multicastDelegate.subscribe(_:)`：返回的句柄释放时会自动注销
+     public weak var delegate: DYVideoPlayerDelegate? {
+         didSet {
+             if let delegate = delegate {
 @@ -183,8 +183,13 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
      private let progressUpdateInterval: TimeInterval = 0.25
      
@@ -3085,11 +3125,102 @@ index 2f5cb9d..ec48c10 100644
      /// item.status 可能在 addPlayerItemObservers 调用前就已变为 .readyToPlay，
      /// 此时 KVO (.new) 不会触发，导致 handleStatusChange 永远不被调用、播放器无法自动播放
      private func addPlayerItemObservers(for item: AVPlayerItem?) {
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoGestureController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoGestureController.swift
+index 9e5d2ce..c507bce 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoGestureController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoGestureController.swift
+@@ -24,6 +24,8 @@ final class FullscreenVideoGestureController: NSObject {
+ 
+     private weak var hostView: UIView?
+     private let hudView: FullscreenGestureHUDView
++    /// 手势方向判定的速度阈值（pt/s），由 `PlayerKitConfiguration.UI.gestureSpeedThreshold` 注入
++    private let speedThreshold: CGFloat
+     private var panGesture: UIPanGestureRecognizer?
+     private var activeKind: FullscreenVideoGestureKind?
+     private var startBrightness: CGFloat = UIScreen.main.brightness
+@@ -35,8 +37,9 @@ final class FullscreenVideoGestureController: NSObject {
+         activeKind != nil
+     }
+ 
+-    init(hudView: FullscreenGestureHUDView) {
++    init(hudView: FullscreenGestureHUDView, speedThreshold: CGFloat = PlayerKitConfiguration.default.ui.gestureSpeedThreshold) {
+         self.hudView = hudView
++        self.speedThreshold = speedThreshold
+         super.init()
+     }
+ 
+@@ -83,7 +86,7 @@ final class FullscreenVideoGestureController: NSObject {
+     private func resolveKind(location: CGPoint, velocity: CGPoint, duration: Double) -> FullscreenVideoGestureKind? {
+         let horizontalSpeed = abs(velocity.x)
+         let verticalSpeed = abs(velocity.y)
+-        guard max(horizontalSpeed, verticalSpeed) > 40 else {
++        guard max(horizontalSpeed, verticalSpeed) > speedThreshold else {
+             return nil
+         }
+         if horizontalSpeed > verticalSpeed {
+@@ -179,7 +182,7 @@ extension FullscreenVideoGestureController: UIGestureRecognizerDelegate {
+             return true
+         }
+         let velocity = panGesture.velocity(in: hostView)
+-        guard max(abs(velocity.x), abs(velocity.y)) > 40 else {
++        guard max(abs(velocity.x), abs(velocity.y)) > speedThreshold else {
+             return false
+         }
+         let location = panGesture.location(in: hostView)
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index f3ae012..527dd0f 100644
+index f3ae012..34166b0 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -335,7 +335,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+@@ -16,6 +16,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     /// 播放器依赖，由外部注入
+     /// 使用 DYVideoPlayerSession 协议，支持容器迁移、URL 比对等全屏场景所需能力
+     private var player: DYVideoPlayerSession
++    /// 事件订阅句柄：随本控制器释放自动注销，无需手写 remove
++    private var playerSubscription: DYVideoPlayerSubscription?
++    /// 交互侧配置（控件自动隐藏时长 / 手势速度阈值），由组合根注入
++    private let uiConfiguration: PlayerKitConfiguration.UI
+     /// 缓存播放编排（与列表共用同一实现，保证单一控制流）
+     private let playback: DYPlaybackCoordinating
+     /// 全屏时支持的屏幕方向，默认横屏
+@@ -99,7 +103,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     /// 滑动调节亮度、音量、进度时的提示浮层
+     private let gestureHUDView = FullscreenGestureHUDView()
+     /// 画面滑动手势控制器
+-    private lazy var gestureController = FullscreenVideoGestureController(hudView: gestureHUDView)
++    private lazy var gestureController = FullscreenVideoGestureController(
++        hudView: gestureHUDView,
++        speedThreshold: uiConfiguration.gestureSpeedThreshold
++    )
+ 
+     /// 控制器释放时的日志，便于排查内存是否正确释放
+     deinit {
+@@ -120,13 +127,15 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         aspectRatio: Double?,
+         fullscreenOrientationMask: UIInterfaceOrientationMask = .landscapeRight,
+         player: DYVideoPlayerSession,
+-        playback: DYPlaybackCoordinating
++        playback: DYPlaybackCoordinating,
++        uiConfiguration: PlayerKitConfiguration.UI = .init()
+     ) {
+         self.videoURL = videoURL
+         self.currentTime = currentTime
+         self.aspectRatio = aspectRatio
+         self.player = player
+         self.playback = playback
++        self.uiConfiguration = uiConfiguration
+         self.fullscreenOrientationMask = fullscreenOrientationMask
+         self.activeOrientationMask = fullscreenOrientationMask
+         super.init(nibName: nil, bundle: nil)
+@@ -162,7 +171,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         view.addGestureRecognizer(singleTapGesture)
+         view.addGestureRecognizer(doubleTapGesture)
+         centerPlayButton.addTarget(self, action: #selector(handleCenterPlayButtonTapped), for: .touchUpInside)
+-        player.multicastDelegate.add(self)
++        playerSubscription = player.multicastDelegate.subscribe(self)
+         currentSpeed = playback.configuration.playbackRate
+         updateSpeedButtonTitle()
+         playVideo()
+@@ -335,7 +344,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
          updatePlaybackConfiguration { configuration in
              configuration.videoGravity = .aspectFit
          }
@@ -3098,6 +3229,73 @@ index f3ae012..527dd0f 100644
      }
  
      private func updatePlaybackConfiguration(_ update: (inout DYVideoPlayerConfiguration) -> Void) {
+@@ -574,7 +583,7 @@ extension FullscreenVideoViewController {
+     /// 重新开启控制层的自动隐藏定时器
+     private func scheduleControlsAutoHide() {
+         cancelControlsAutoHide()
+-        controlsAutoHideTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
++        controlsAutoHideTimer = Timer.scheduledTimer(withTimeInterval: uiConfiguration.controlsAutoHide, repeats: false) { [weak self] _ in
+             self?.hideControls(animated: true)
+         }
+     }
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift b/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift
+index 47bcd30..a61d450 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/InlineFullscreenVideoController.swift
+@@ -5,6 +5,12 @@ import UIKit
+ final class InlineFullscreenVideoController: NSObject {
+ 
+     private weak var player: DYVideoPlayerSession?
++
++    /// 事件订阅句柄：置 nil 即注销，避免全屏退出后仍收到播放器事件
++    private var playerSubscription: DYVideoPlayerSubscription?
++
++    /// 交互侧配置（控件自动隐藏时长），由列表层（HomeViewController）注入
++    var uiConfiguration: PlayerKitConfiguration.UI = .init()
+     private weak var originView: UIView?
+     private weak var window: UIWindow?
+ 
+@@ -89,7 +95,7 @@ final class InlineFullscreenVideoController: NSObject {
+ 
+         player.setVideoGravity(.aspectFit)
+         player.updateContainer(playerContainerView)
+-        player.multicastDelegate.add(self)
++        playerSubscription = player.multicastDelegate.subscribe(self)
+         updateProgress(currentTime: player.currentTime, totalTime: player.duration)
+ 
+         animateEnter()
+@@ -157,7 +163,7 @@ final class InlineFullscreenVideoController: NSObject {
+                 player.resume()
+             }
+         }
+-        player?.multicastDelegate.remove(self)
++        playerSubscription = nil
+         controlsAutoHideTimer?.invalidate()
+ 
+         overlayView?.removeFromSuperview()
+@@ -270,7 +276,7 @@ final class InlineFullscreenVideoController: NSObject {
+ 
+     private func scheduleControlsAutoHide() {
+         cancelControlsAutoHide()
+-        let timer = Timer(timeInterval: 3.0, repeats: false) { [weak self] _ in
++        let timer = Timer(timeInterval: uiConfiguration.controlsAutoHide, repeats: false) { [weak self] _ in
+             self?.hideOverlayControls(animated: true)
+         }
+         controlsAutoHideTimer = timer
+diff --git a/DouyinVideoExample/Components/Player/PlayerControl/DYPlayerControlView.swift b/DouyinVideoExample/Components/Player/PlayerControl/DYPlayerControlView.swift
+index 18f0ce9..f60bdcf 100644
+--- a/DouyinVideoExample/Components/Player/PlayerControl/DYPlayerControlView.swift
++++ b/DouyinVideoExample/Components/Player/PlayerControl/DYPlayerControlView.swift
+@@ -45,7 +45,8 @@ public class DYPlayerControlView: UIView {
+     private var viewState = ViewState()
+ 
+     private var totalDuration: Double = 0
+-    private let previewSeekThrottleInterval: TimeInterval = 0.08
++    /// 进度条预览 seek 的节流间隔（秒），由 `PlayerKitConfiguration.UI.previewSeekThrottle` 注入
++    public var previewSeekThrottleInterval: TimeInterval = PlayerKitConfiguration.default.ui.previewSeekThrottle
+     private var lastPreviewSeekTime: TimeInterval = 0
+     private var pendingPreviewSeekTime: Double?
+     private var pendingPreviewSeekWorkItem: DispatchWorkItem?
 diff --git a/DouyinVideoExample/Components/Player/PlayerKitConfiguration.swift b/DouyinVideoExample/Components/Player/PlayerKitConfiguration.swift
 new file mode 100644
 index 0000000..1a716e7
@@ -3503,7 +3701,7 @@ index 67bedea..14f9cef 100644
          if let index = playerPool.firstIndex(of: player) {
              playerPool.remove(at: index)
 diff --git a/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift b/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift
-index 41fc5e8..2afde91 100644
+index 41fc5e8..c9899e0 100644
 --- a/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift
 +++ b/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift
 @@ -13,6 +13,38 @@ enum PlayerCoordinatorEvent {
@@ -3554,7 +3752,20 @@ index 41fc5e8..2afde91 100644
  
      // MARK: - Published State
  
-@@ -85,32 +117,53 @@ class PlayerCoordinator: NSObject {
+@@ -45,6 +77,12 @@ class PlayerCoordinator: NSObject {
+     /// 在 DYPlayerPool 之上提供索引级别的播放器追踪能力
+     private var playerMap: [Int: DYVideoPlayer] = [:]
+ 
++    /// 事件订阅句柄表（key 为播放器实例身份）。
++    ///
++    /// 统一挂载/卸载入口：`subscribe(to:)` / `unsubscribe(from:)`，
++    /// 句柄释放即自动从多播注销，不再在各处手写 `multicastDelegate.add/remove`。
++    private var playerSubscriptions: [ObjectIdentifier: DYVideoPlayerSubscription] = [:]
++
+     /// 播放编排服务，通过协议注入，不再直接访问 DYPlayerManager.shared
+     private let playback: DYPlaybackCoordinating
+ 
+@@ -85,32 +123,53 @@ class PlayerCoordinator: NSObject {
      /// 当前播放稳定多久后再做 AVPlayer/AVPlayerItem 预热。
      private let playerPreloadDelayNanos: UInt64 = 350_000_000
  
@@ -3617,7 +3828,7 @@ index 41fc5e8..2afde91 100644
          bindNetworkStatus()
      }
  
-@@ -139,7 +192,7 @@ class PlayerCoordinator: NSObject {
+@@ -139,19 +198,19 @@ class PlayerCoordinator: NSObject {
                let containerView = failure.containerView else { return }
  
          AppLog.player.info("Network recovered, retrying playback at index \(failure.indexPath.item)")
@@ -3626,7 +3837,21 @@ index 41fc5e8..2afde91 100644
      }
  
      deinit {
-@@ -166,7 +219,8 @@ class PlayerCoordinator: NSObject {
+         pendingPlayerPreloadTask?.cancel()
+         recentlyPlayedCache.forEach {
+-            $0.player.multicastDelegate.remove(self)
++            unsubscribe(from: $0.player)
+             $0.player.stop()
+             $0.player.reset()
+         }
+         recentlyPlayedCache.removeAll()
+         playerMap.values.forEach {
+-            $0.multicastDelegate.remove(self)
++            unsubscribe(from: $0)
+             $0.stop()
+             $0.reset()
+         }
+@@ -166,7 +225,8 @@ class PlayerCoordinator: NSObject {
      ///   - video: 视频模型
      ///   - containerView: 承载播放器画面的视图
      ///   - videos: 完整视频列表（用于预加载播放器管理）
@@ -3636,7 +3861,7 @@ index 41fc5e8..2afde91 100644
          let index = indexPath.item
          AppLog.flicker.info("[FlickerTrace] Coordinator playVideo begin index=\(index), currentIndex=\(String(describing: self.currentPlayingIndexPath)), currentPlayer=\(self.playerIdentity(self.currentPlayer)), currentPlayerState=\(String(describing: self.currentPlayer.state)), currentContainerSet=\(self.currentPlayer.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent)")
  
-@@ -179,7 +233,7 @@ class PlayerCoordinator: NSObject {
+@@ -179,7 +239,7 @@ class PlayerCoordinator: NSObject {
  
          // 记录旧播放器引用，但不立即暂停 —— 等新播放器启动后再停旧
          let previousIndex = currentPlayingIndexPath?.item
@@ -3645,7 +3870,7 @@ index 41fc5e8..2afde91 100644
          if let current = currentPlayingIndexPath, current != indexPath {
              saveResumeTime(for: current)
          }
-@@ -206,7 +260,7 @@ class PlayerCoordinator: NSObject {
+@@ -206,13 +266,13 @@ class PlayerCoordinator: NSObject {
              playerMap[index] = player
              AppLog.flicker.info("[FlickerTrace] Coordinator acquired pool player index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
          } else {
@@ -3654,7 +3879,14 @@ index 41fc5e8..2afde91 100644
              playerMap[index] = player
              AppLog.flicker.warning("[FlickerTrace] Coordinator fallback to currentPlayer index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady)")
          }
-@@ -234,11 +288,11 @@ class PlayerCoordinator: NSObject {
+ 
+         playback.promoteToCurrent(player)
+-        player.multicastDelegate.add(self)
++        subscribe(to: player)
+ 
+         if player.isPlaying(url: video.videoURL), player.containerView !== containerView {
+             AppLog.flicker.info("[FlickerTrace] Coordinator update container before play index=\(index), player=\(self.playerIdentity(player)), oldContainerSet=\(player.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16))")
+@@ -234,11 +294,11 @@ class PlayerCoordinator: NSObject {
  
          let resumeTime = resumeTimeStore.resumeTime(for: video.id)
          if resumeTime > 0 {
@@ -3670,7 +3902,16 @@ index 41fc5e8..2afde91 100644
          }
  
          // 预加载就绪的播放器已渲染首帧，attach 后画面立即可见
-@@ -321,7 +375,7 @@ class PlayerCoordinator: NSObject {
+@@ -312,7 +372,7 @@ class PlayerCoordinator: NSObject {
+     ///   - video: 视频模型
+     func restorePlayer(at indexPath: IndexPath, containerView: UIView, video: VideoModel) {
+         let player = currentPlayer
+-        player.multicastDelegate.add(self)
++        subscribe(to: player)
+ 
+         if player.containerView !== containerView {
+             if player.isPlaying(url: video.videoURL) {
+@@ -321,7 +381,7 @@ class PlayerCoordinator: NSObject {
                      player.resume()
                  }
              } else {
@@ -3679,7 +3920,15 @@ index 41fc5e8..2afde91 100644
              }
          } else {
              if player.state != .playing {
-@@ -345,7 +399,7 @@ class PlayerCoordinator: NSObject {
+@@ -338,14 +398,14 @@ class PlayerCoordinator: NSObject {
+     func restoreAfterFullscreen(at indexPath: IndexPath, containerView: UIView, video: VideoModel) {
+         let player = currentPlayer
+         let currentTime = player.currentTime
+-        player.multicastDelegate.add(self)
++        subscribe(to: player)
+         if player.isPlaying(url: video.videoURL) {
+             player.updateContainer(containerView)
+             if player.state != .playing {
                  player.resume()
              }
          } else {
@@ -3688,11 +3937,32 @@ index 41fc5e8..2afde91 100644
          }
          currentPlayingIndexPath = indexPath
          currentVideoID = video.id
-@@ -448,12 +502,15 @@ class PlayerCoordinator: NSObject {
+@@ -373,7 +433,7 @@ class PlayerCoordinator: NSObject {
+         for key in keysToRemove {
+             if let p = playerMap.removeValue(forKey: key) {
+                 if p !== currentPlayer {
+-                    p.multicastDelegate.remove(self)
++                    unsubscribe(from: p)
+                     p.pause()
+                     // 移入最近播放缓存而非 stop+reset，回滑时可直接复用
+                     recentlyPlayedCache.removeAll { $0.index == key }
+@@ -448,12 +508,27 @@ class PlayerCoordinator: NSObject {
          }
      }
  
 -    /// 检查播放器是否正在使用中（在 playerMap 中或为当前播放器）
++    /// 统一挂载订阅：同一实例重复调用不会重复注册
++    private func subscribe(to player: DYVideoPlayerSession) {
++        let key = ObjectIdentifier(player)
++        guard playerSubscriptions[key] == nil else { return }
++        playerSubscriptions[key] = player.multicastDelegate.subscribe(self)
++    }
++
++    /// 统一卸载订阅：句柄释放时自动从多播注销
++    private func unsubscribe(from player: DYVideoPlayerSession) {
++        playerSubscriptions.removeValue(forKey: ObjectIdentifier(player))
++    }
++
 +    /// 检查播放器是否正在使用中（当前播放、预热中的 playerMap、待暂停的旧播放器、最近播放缓存）
      /// - Parameter player: 待检查的播放器实例
      /// - Returns: 是否正在使用
@@ -3706,7 +3976,16 @@ index 41fc5e8..2afde91 100644
      }
  
      /// 清理 recentlyPlayedCache 中指向指定播放器实例的所有条目
-@@ -532,7 +589,7 @@ class PlayerCoordinator: NSObject {
+@@ -483,7 +558,7 @@ class PlayerCoordinator: NSObject {
+         // 缓存命中：播放器已加载该视频，直接移回 playerMap（无需重新加载）
+         if let cached = takeFromRecentlyPlayedCache(index: index) {
+             playerMap[index] = cached
+-            cached.multicastDelegate.add(self)
++            subscribe(to: cached)
+             AppLog.player.info("Coordinator preload hit recentCache index=\(index), player=\(self.playerIdentity(cached)), map=\(self.playerMapDebugDescription())")
+             return
+         }
+@@ -532,7 +607,7 @@ class PlayerCoordinator: NSObject {
      ///   - containerView: 承载视图
      ///   - video: 视频模型
      /// - Returns: 如果有预加载播放器返回该播放器，否则返回 nil
@@ -3715,7 +3994,16 @@ index 41fc5e8..2afde91 100644
          guard let player = playerMap[index] else { return nil }
          AppLog.flicker.info("[FlickerTrace] Coordinator bindPreloadedIfNeeded index=\(index), player=\(self.playerIdentity(player)), state=\(String(describing: player.state)), isPlayingURL=\(player.isPlaying(url: video.videoURL)), readyForDisplay=\(player.isReadyForDisplay), preloadedReady=\(player.isPreloadedAndReady), currentContainerSet=\(player.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16))")
          if player.isPlaying(url: video.videoURL), player.containerView !== containerView {
-@@ -630,7 +687,8 @@ extension PlayerCoordinator: DYVideoPlayerDelegate {
+@@ -574,7 +649,7 @@ class PlayerCoordinator: NSObject {
+         recentlyPlayedCache.forEach { $0.player.stop(); $0.player.reset() }
+         recentlyPlayedCache.removeAll()
+         playerMap.values.forEach {
+-            $0.multicastDelegate.remove(self)
++            unsubscribe(from: $0)
+             $0.stop()
+             $0.reset()
+         }
+@@ -630,7 +705,8 @@ extension PlayerCoordinator: DYVideoPlayerDelegate {
                          originalURL: retryURL,
                          in: context.containerView,
                          seekTo: nil,
@@ -3780,6 +4068,68 @@ index c81200e..884369e 100644
      }
  
      /// 重置重试计数（播放成功或切换视频时调用）
+diff --git a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerMulticastDelegate.swift b/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerMulticastDelegate.swift
+index 8c8224d..1c00b02 100644
+--- a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerMulticastDelegate.swift
++++ b/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerMulticastDelegate.swift
+@@ -1,6 +1,39 @@
+ import Foundation
+ import UIKit
+ 
++/// 播放器事件订阅句柄。
++///
++/// 用法：`let token = player.multicastDelegate.subscribe(self)`，持有方保存 token；
++/// token 释放（持有方销毁、或主动置 nil / `cancel()`）即自动从多播注销，
++/// 从根上消除「漏一次 remove 导致事件打到已销毁页面」的问题。
++/// 幂等：重复 `subscribe` 不会重复注册（底层 `add` 本身幂等），`cancel` 可重复调用。
++public final class DYVideoPlayerSubscription {
++
++    private weak var center: DYVideoPlayerMulticastDelegate?
++    private weak var subscriber: DYVideoPlayerDelegate?
++    private var isCancelled = false
++
++    init(center: DYVideoPlayerMulticastDelegate, subscriber: DYVideoPlayerDelegate) {
++        self.center = center
++        self.subscriber = subscriber
++    }
++
++    /// 主动注销（幂等）
++    public func cancel() {
++        guard !isCancelled else { return }
++        isCancelled = true
++        if let subscriber = subscriber {
++            center?.remove(subscriber)
++        }
++        center = nil
++        subscriber = nil
++    }
++
++    deinit {
++        cancel()
++    }
++}
++
+ /// 播放器多播委托中心
+ /// 替代单一 delegate 模式，允许多个订阅者同时接收播放器事件
+ /// 订阅者以弱引用持有，不会造成循环引用
+@@ -22,6 +55,17 @@ public class DYVideoPlayerMulticastDelegate: DYVideoPlayerDelegate {
+ 
+     // MARK: - Subscribe / Unsubscribe
+ 
++    /// 订阅事件并返回句柄（推荐入口）。
++    ///
++    /// 句柄释放即自动注销，调用方无需再手写 `remove`；重复订阅同一订阅者不会重复注册。
++    /// - Parameter subscriber: 遵循 DYVideoPlayerDelegate 的订阅者
++    /// - Returns: 订阅句柄，持有期间有效
++    @discardableResult
++    public func subscribe(_ subscriber: DYVideoPlayerDelegate) -> DYVideoPlayerSubscription {
++        add(subscriber)
++        return DYVideoPlayerSubscription(center: self, subscriber: subscriber)
++    }
++
+     /// 添加订阅者
+     /// 如果该订阅者已存在，不会重复添加
+     /// - Parameter subscriber: 遵循 DYVideoPlayerDelegate 的订阅者
 diff --git a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift b/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
 index 6aae9eb..c95311b 100644
 --- a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
@@ -3838,16 +4188,19 @@ index cd80bf0..7061675 100644
  
          hasTakenOverPlayer = true
 diff --git a/DouyinVideoExample/Controllers/HomeViewController.swift b/DouyinVideoExample/Controllers/HomeViewController.swift
-index c1df17f..1e10967 100644
+index c1df17f..ef4fbb9 100644
 --- a/DouyinVideoExample/Controllers/HomeViewController.swift
 +++ b/DouyinVideoExample/Controllers/HomeViewController.swift
-@@ -19,15 +19,17 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -19,15 +19,20 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
      // MARK: - Dependencies
  
      private let viewModel: HomeViewModel
 -    private let playback: DYPlaybackCoordinating
 -    private let videoCache: VideoCacheManager
 +    private let videoCache: VideoCaching
++
++    /// 播放器模块配置（UI 组：控件自动隐藏 / 预览节流 / 手势阈值）
++    private let configuration: PlayerKitConfiguration
      private var cancellables = Set<AnyCancellable>()
  
      /// 标记是否已触发首次视频播放，避免 reloadData 后硬编码延迟
@@ -3863,7 +4216,7 @@ index c1df17f..1e10967 100644
  
      /// 追加推荐视频后需要滚动到的首条索引；等待 collectionView 增量插入完成后再执行。
      private var pendingRecommendedIndexPath: IndexPath?
-@@ -78,24 +80,21 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -78,24 +83,23 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
      }()
  
      // MARK: - Initialization
@@ -3874,7 +4227,8 @@ index c1df17f..1e10967 100644
 -        playback: DYPlaybackCoordinating? = nil,
 -        videoCache: VideoCacheManager? = nil
 +        viewModel: HomeViewModel,
-+        videoCache: VideoCaching
++        videoCache: VideoCaching,
++        configuration: PlayerKitConfiguration = .default
      ) {
 -        let playback = playback ?? DYPlayerManager.shared
 -        self.viewModel = viewModel ?? HomeViewModel()
@@ -3882,6 +4236,7 @@ index c1df17f..1e10967 100644
 -        self.videoCache = videoCache ?? .shared
 +        self.viewModel = viewModel
 +        self.videoCache = videoCache
++        self.configuration = configuration
          super.init(nibName: nil, bundle: nil)
      }
  
@@ -3897,7 +4252,7 @@ index c1df17f..1e10967 100644
      }
  
      // MARK: - Lifecycle
-@@ -106,10 +105,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -106,26 +110,30 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
  
          #if DEBUG
          if Self.shouldClearVideoCacheOnLaunch {
@@ -3910,7 +4265,13 @@ index c1df17f..1e10967 100644
  
          navigationController?.interactivePopGestureRecognizer?.delegate = self
          navigationController?.interactivePopGestureRecognizer?.isEnabled = true
-@@ -121,11 +120,13 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+ 
+         setupUI()
+         bindViewModel()
++        // UI 配置从组合根贯穿到内联全屏控制器（控件自动隐藏时长）
++        inlineFullscreenController.uiConfiguration = configuration.ui
+     }
+ 
      override func viewWillAppear(_ animated: Bool) {
          super.viewWillAppear(animated)
          restorePlayerIfNeeded()
@@ -3925,7 +4286,7 @@ index c1df17f..1e10967 100644
      }
  
      override func viewDidLayoutSubviews() {
-@@ -137,6 +138,9 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -137,6 +145,9 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
                  layout.invalidateLayout()
              }
          }
@@ -3935,7 +4296,7 @@ index c1df17f..1e10967 100644
      }
  
      override func viewWillDisappear(_ animated: Bool) {
-@@ -221,8 +225,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -221,8 +232,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
                  }
                  if state == .playing {
                      self?.hasPlayedFirstVideo = true
@@ -3944,7 +4305,7 @@ index c1df17f..1e10967 100644
                      self?.fadeOutCoverImage()
                  }
              }
-@@ -265,7 +267,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -265,7 +274,7 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
          AppLog.flicker.info("[FlickerTrace] Home playVideo begin index=\(index), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), cellBounds=\(String(describing: cell.bounds)), containerBounds=\(String(describing: cell.playerContainerView.bounds))")
  
          let preboundPlayer = viewModel.bindPreloadedPlayerIfNeeded(at: index, containerView: cell.playerContainerView)
@@ -3953,7 +4314,7 @@ index c1df17f..1e10967 100644
  
          viewModel.playVideo(at: indexPath, containerView: cell.playerContainerView)
  
-@@ -315,7 +317,8 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -315,7 +324,8 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
              hasPlayedFirstVideo = false
              collectionView.reloadData()
              runPendingRecommendedPlaybackIfNeeded()
@@ -3963,14 +4324,15 @@ index c1df17f..1e10967 100644
              return
          }
  
-@@ -325,26 +328,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -325,26 +335,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
          } completion: { [weak self] _ in
              guard let self = self else { return }
              self.runPendingRecommendedPlaybackIfNeeded()
 -            self.scheduleVisibleCenterPlayback(reason: "videosInserted", retryCount: 10, delay: 0.04)
--        }
--    }
--
++            self.ensureVisibleCenterVideoPlaying(reason: "videosInserted")
+         }
+     }
+ 
 -    private func scheduleVisibleCenterPlayback(reason: String, retryCount: Int = 6, delay: TimeInterval = 0.04) {
 -        centerPlaybackWorkItem?.cancel()
 -        AppLog.ui.info("Home schedule center playback reason=\(reason), retryCount=\(retryCount), videos=\(self.viewModel.videos.count), windowReady=\(self.view.window != nil)")
@@ -3982,12 +4344,11 @@ index c1df17f..1e10967 100644
 -            }
 -            guard retryCount > 0 else { return }
 -            self.scheduleVisibleCenterPlayback(reason: reason, retryCount: retryCount - 1, delay: delay)
-+            self.ensureVisibleCenterVideoPlaying(reason: "videosInserted")
-         }
+-        }
 -        centerPlaybackWorkItem = workItem
 -        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
-     }
- 
+-    }
+-
 +    /// 由「布局完成 / 可见性变化」等确定事件驱动：把中心可见视频拉起播放。
 +    ///
 +    /// 不再使用定时轮询兜底；判定「该不该播」除了 `.playing` 还包含用户手动暂停：
@@ -3995,7 +4356,7 @@ index c1df17f..1e10967 100644
      @discardableResult
      private func ensureVisibleCenterVideoPlaying(reason: String) -> Bool {
          guard isViewLoaded, view.window != nil, !viewModel.videos.isEmpty else {
-@@ -364,11 +355,29 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -364,11 +362,29 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
              return false
          }
  
@@ -4029,7 +4390,7 @@ index c1df17f..1e10967 100644
          }
  
          guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else {
-@@ -376,8 +385,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -376,8 +392,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
              return false
          }
  
@@ -4045,7 +4406,16 @@ index c1df17f..1e10967 100644
      }
  
      private func presentFullscreen(for indexPath: IndexPath) {
-@@ -490,48 +505,46 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
+@@ -482,6 +504,8 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
+         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: VideoCell.identifier, for: indexPath) as! VideoCell
+         let video = viewModel.videos[indexPath.item]
+         cell.configure(with: video)
++        // UI 配置从组合根贯穿到控制层（预览 seek 节流）
++        cell.controlView.previewSeekThrottleInterval = configuration.ui.previewSeekThrottle
+         AppLog.flicker.info("[FlickerTrace] Home cellForItem index=\(indexPath.item), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16))")
+         return cell
+     }
+@@ -490,48 +514,46 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
          guard let videoCell = cell as? VideoCell else { return }
          let index = indexPath.item
          AppLog.flicker.info("[FlickerTrace] Home willDisplay index=\(index), cell=\(String(ObjectIdentifier(videoCell).hashValue, radix: 16)), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: self.viewModel.currentPlayer.state)), contentOffset=\(String(describing: collectionView.contentOffset))")
@@ -4104,7 +4474,7 @@ index c1df17f..1e10967 100644
      }
  
      private func centeredVisibleIndexPath() -> IndexPath? {
-@@ -573,7 +586,14 @@ extension HomeViewController: DYPlayerControlViewDelegate {
+@@ -573,7 +595,14 @@ extension HomeViewController: DYPlayerControlViewDelegate {
      }
  
      func controlViewDidTapPlayPause(_ controlView: DYPlayerControlView) {
@@ -4120,10 +4490,10 @@ index c1df17f..1e10967 100644
  
      func controlViewDidTapFullscreen(_ controlView: DYPlayerControlView) {
 diff --git a/DouyinVideoExample/Coordinators/AppCoordinator.swift b/DouyinVideoExample/Coordinators/AppCoordinator.swift
-index d326686..f112928 100644
+index d326686..5426ccf 100644
 --- a/DouyinVideoExample/Coordinators/AppCoordinator.swift
 +++ b/DouyinVideoExample/Coordinators/AppCoordinator.swift
-@@ -2,19 +2,55 @@ import UIKit
+@@ -2,19 +2,56 @@ import UIKit
  
  /// 应用级协调器
  /// 职责：管理导航控制器，启动 HomeCoordinator
@@ -4176,20 +4546,22 @@ index d326686..f112928 100644
 +            navigationController: navigationController,
 +            viewModel: viewModel,
 +            playback: playback,
-+            videoCache: videoCache
++            videoCache: videoCache,
++            configuration: configuration
 +        )
          childCoordinators.append(homeCoordinator)
          homeCoordinator.parentCoordinator = self
          homeCoordinator.start()
 diff --git a/DouyinVideoExample/Coordinators/HomeCoordinator.swift b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
-index 81e7d8b..746d8c8 100644
+index 81e7d8b..ac99ace 100644
 --- a/DouyinVideoExample/Coordinators/HomeCoordinator.swift
 +++ b/DouyinVideoExample/Coordinators/HomeCoordinator.swift
-@@ -14,22 +14,25 @@ class HomeCoordinator: Coordinator {
+@@ -14,22 +14,32 @@ class HomeCoordinator: Coordinator {
      private let navigationController: UINavigationController
      private let viewModel: HomeViewModel
      private let playback: DYPlaybackCoordinating
 +    private let videoCache: VideoCaching
++    private let configuration: PlayerKitConfiguration
  
      private var fullscreenTransitioningDelegate: FullscreenVideoTransitioningDelegate?
  
@@ -4200,7 +4572,8 @@ index 81e7d8b..746d8c8 100644
 -        playback: DYPlaybackCoordinating? = nil
 +        viewModel: HomeViewModel,
 +        playback: DYPlaybackCoordinating,
-+        videoCache: VideoCaching
++        videoCache: VideoCaching,
++        configuration: PlayerKitConfiguration = .default
      ) {
 -        let playback = playback ?? DYPlayerManager.shared
          self.navigationController = navigationController
@@ -4208,14 +4581,29 @@ index 81e7d8b..746d8c8 100644
 +        self.viewModel = viewModel
          self.playback = playback
 +        self.videoCache = videoCache
++        self.configuration = configuration
      }
  
      func start() {
 -        let homeVC = HomeViewController(viewModel: viewModel, playback: playback)
-+        let homeVC = HomeViewController(viewModel: viewModel, videoCache: videoCache)
++        let homeVC = HomeViewController(
++            viewModel: viewModel,
++            videoCache: videoCache,
++            configuration: configuration
++        )
          homeVC.coordinator = self
          navigationController.viewControllers = [homeVC]
      }
+@@ -85,7 +95,8 @@ class HomeCoordinator: Coordinator {
+             aspectRatio: aspectRatio,
+             fullscreenOrientationMask: orientationMask,
+             player: player,
+-            playback: playback
++            playback: playback,
++            uiConfiguration: configuration.ui
+         )
+         fullscreenVC.onDismiss = { [weak self] in
+             self?.fullscreenTransitioningDelegate = nil
 diff --git a/DouyinVideoExample/SceneDelegate.swift b/DouyinVideoExample/SceneDelegate.swift
 index db42e09..cbb2a12 100644
 --- a/DouyinVideoExample/SceneDelegate.swift
@@ -4234,7 +4622,7 @@ index db42e09..cbb2a12 100644
          coordinator.start()
  
 diff --git a/DouyinVideoExample/ViewModels/HomeViewModel.swift b/DouyinVideoExample/ViewModels/HomeViewModel.swift
-index f51a40b..8484445 100644
+index f51a40b..6efdd98 100644
 --- a/DouyinVideoExample/ViewModels/HomeViewModel.swift
 +++ b/DouyinVideoExample/ViewModels/HomeViewModel.swift
 @@ -1,6 +1,18 @@
@@ -4256,7 +4644,7 @@ index f51a40b..8484445 100644
  /// 首页视图模型
  /// 职责：
  /// 1. 管理视频数据源（加载、更新）
-@@ -40,11 +52,8 @@ class HomeViewModel: ObservableObject {
+@@ -40,14 +52,11 @@ class HomeViewModel: ObservableObject {
  
      // MARK: - Dependencies
  
@@ -4268,8 +4656,13 @@ index f51a40b..8484445 100644
 +    /// 播放器协调器（依赖协议，不依赖具体实现）
 +    private let coordinator: PlaybackCoordinating
  
-     /// 预加载管理器
-     private let preloadManager: VideoPreloadManager
+-    /// 预加载管理器
+-    private let preloadManager: VideoPreloadManager
++    /// 预加载调度（协议；业务层不需要知道自适应策略与统计实现）
++    private let preloadManager: VideoPreloadScheduling
+ 
+     /// 播放恢复时间存储（与 PlayerCoordinator 共享同一实例）
+     let resumeTimeStore: ResumeTimeStore
 @@ -58,21 +67,22 @@ class HomeViewModel: ObservableObject {
      // MARK: - Initialization
  
@@ -4291,7 +4684,7 @@ index f51a40b..8484445 100644
 -        preloadManager: VideoPreloadManager? = nil,
 -        resumeTimeStore: ResumeTimeStore = ResumeTimeStore()
 +        coordinator: PlaybackCoordinating,
-+        preloadManager: VideoPreloadManager,
++        preloadManager: VideoPreloadScheduling,
 +        resumeTimeStore: ResumeTimeStore
      ) {
 -        let playback = playback ?? DYPlayerManager.shared

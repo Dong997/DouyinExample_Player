@@ -20,6 +20,9 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
 
     private let viewModel: HomeViewModel
     private let videoCache: VideoCaching
+
+    /// 播放器模块配置（UI 组：控件自动隐藏 / 预览节流 / 手势阈值）
+    private let configuration: PlayerKitConfiguration
     private var cancellables = Set<AnyCancellable>()
 
     /// 标记是否已触发首次视频播放，避免 reloadData 后硬编码延迟
@@ -84,10 +87,12 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     /// 所有依赖由组合根（`HomeCoordinator` → `AppCoordinator`）显式注入，不再回退到单例
     init(
         viewModel: HomeViewModel,
-        videoCache: VideoCaching
+        videoCache: VideoCaching,
+        configuration: PlayerKitConfiguration = .default
     ) {
         self.viewModel = viewModel
         self.videoCache = videoCache
+        self.configuration = configuration
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -115,6 +120,8 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
 
         setupUI()
         bindViewModel()
+        // UI 配置从组合根贯穿到内联全屏控制器（控件自动隐藏时长）
+        inlineFullscreenController.uiConfiguration = configuration.ui
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -497,6 +504,8 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: VideoCell.identifier, for: indexPath) as! VideoCell
         let video = viewModel.videos[indexPath.item]
         cell.configure(with: video)
+        // UI 配置从组合根贯穿到控制层（预览 seek 节流）
+        cell.controlView.previewSeekThrottleInterval = configuration.ui.previewSeekThrottle
         AppLog.flicker.info("[FlickerTrace] Home cellForItem index=\(indexPath.item), cell=\(String(ObjectIdentifier(cell).hashValue, radix: 16))")
         return cell
     }

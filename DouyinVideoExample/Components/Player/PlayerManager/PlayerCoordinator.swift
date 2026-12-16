@@ -77,6 +77,12 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     /// 在 DYPlayerPool 之上提供索引级别的播放器追踪能力
     private var playerMap: [Int: DYVideoPlayer] = [:]
 
+    /// 事件订阅句柄表（key 为播放器实例身份）。
+    ///
+    /// 统一挂载/卸载入口：`subscribe(to:)` / `unsubscribe(from:)`，
+    /// 句柄释放即自动从多播注销，不再在各处手写 `multicastDelegate.add/remove`。
+    private var playerSubscriptions: [ObjectIdentifier: DYVideoPlayerSubscription] = [:]
+
     /// 播放编排服务，通过协议注入，不再直接访问 DYPlayerManager.shared
     private let playback: DYPlaybackCoordinating
 
@@ -198,13 +204,13 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     deinit {
         pendingPlayerPreloadTask?.cancel()
         recentlyPlayedCache.forEach {
-            $0.player.multicastDelegate.remove(self)
+            unsubscribe(from: $0.player)
             $0.player.stop()
             $0.player.reset()
         }
         recentlyPlayedCache.removeAll()
         playerMap.values.forEach {
-            $0.multicastDelegate.remove(self)
+            unsubscribe(from: $0)
             $0.stop()
             $0.reset()
         }
@@ -266,7 +272,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         }
 
         playback.promoteToCurrent(player)
-        player.multicastDelegate.add(self)
+        subscribe(to: player)
 
         if player.isPlaying(url: video.videoURL), player.containerView !== containerView {
             AppLog.flicker.info("[FlickerTrace] Coordinator update container before play index=\(index), player=\(self.playerIdentity(player)), oldContainerSet=\(player.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16))")
@@ -366,7 +372,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     ///   - video: 视频模型
     func restorePlayer(at indexPath: IndexPath, containerView: UIView, video: VideoModel) {
         let player = currentPlayer
-        player.multicastDelegate.add(self)
+        subscribe(to: player)
 
         if player.containerView !== containerView {
             if player.isPlaying(url: video.videoURL) {
@@ -392,7 +398,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
     func restoreAfterFullscreen(at indexPath: IndexPath, containerView: UIView, video: VideoModel) {
         let player = currentPlayer
         let currentTime = player.currentTime
-        player.multicastDelegate.add(self)
+        subscribe(to: player)
         if player.isPlaying(url: video.videoURL) {
             player.updateContainer(containerView)
             if player.state != .playing {
@@ -427,7 +433,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         for key in keysToRemove {
             if let p = playerMap.removeValue(forKey: key) {
                 if p !== currentPlayer {
-                    p.multicastDelegate.remove(self)
+                    unsubscribe(from: p)
                     p.pause()
                     // 移入最近播放缓存而非 stop+reset，回滑时可直接复用
                     recentlyPlayedCache.removeAll { $0.index == key }
@@ -502,6 +508,18 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         }
     }
 
+    /// 统一挂载订阅：同一实例重复调用不会重复注册
+    private func subscribe(to player: DYVideoPlayerSession) {
+        let key = ObjectIdentifier(player)
+        guard playerSubscriptions[key] == nil else { return }
+        playerSubscriptions[key] = player.multicastDelegate.subscribe(self)
+    }
+
+    /// 统一卸载订阅：句柄释放时自动从多播注销
+    private func unsubscribe(from player: DYVideoPlayerSession) {
+        playerSubscriptions.removeValue(forKey: ObjectIdentifier(player))
+    }
+
     /// 检查播放器是否正在使用中（当前播放、预热中的 playerMap、待暂停的旧播放器、最近播放缓存）
     /// - Parameter player: 待检查的播放器实例
     /// - Returns: 是否正在使用
@@ -540,7 +558,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         // 缓存命中：播放器已加载该视频，直接移回 playerMap（无需重新加载）
         if let cached = takeFromRecentlyPlayedCache(index: index) {
             playerMap[index] = cached
-            cached.multicastDelegate.add(self)
+            subscribe(to: cached)
             AppLog.player.info("Coordinator preload hit recentCache index=\(index), player=\(self.playerIdentity(cached)), map=\(self.playerMapDebugDescription())")
             return
         }
@@ -631,7 +649,7 @@ class PlayerCoordinator: NSObject, PlaybackCoordinating {
         recentlyPlayedCache.forEach { $0.player.stop(); $0.player.reset() }
         recentlyPlayedCache.removeAll()
         playerMap.values.forEach {
-            $0.multicastDelegate.remove(self)
+            unsubscribe(from: $0)
             $0.stop()
             $0.reset()
         }

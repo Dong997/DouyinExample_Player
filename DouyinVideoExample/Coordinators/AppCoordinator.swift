@@ -49,7 +49,8 @@ class AppCoordinator: Coordinator {
             navigationController: navigationController,
             viewModel: viewModel,
             playback: playback,
-            videoCache: videoCache
+            videoCache: videoCache,
+            configuration: configuration
         )
         childCoordinators.append(homeCoordinator)
         homeCoordinator.parentCoordinator = self

@@ -45,7 +45,8 @@ public class DYPlayerControlView: UIView {
     private var viewState = ViewState()
 
     private var totalDuration: Double = 0
-    private let previewSeekThrottleInterval: TimeInterval = 0.08
+    /// 进度条预览 seek 的节流间隔（秒），由 `PlayerKitConfiguration.UI.previewSeekThrottle` 注入
+    public var previewSeekThrottleInterval: TimeInterval = PlayerKitConfiguration.default.ui.previewSeekThrottle
     private var lastPreviewSeekTime: TimeInterval = 0
     private var pendingPreviewSeekTime: Double?
     private var pendingPreviewSeekWorkItem: DispatchWorkItem?

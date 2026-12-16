@@ -16,6 +16,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 播放器依赖，由外部注入
     /// 使用 DYVideoPlayerSession 协议，支持容器迁移、URL 比对等全屏场景所需能力
     private var player: DYVideoPlayerSession
+    /// 事件订阅句柄：随本控制器释放自动注销，无需手写 remove
+    private var playerSubscription: DYVideoPlayerSubscription?
+    /// 交互侧配置（控件自动隐藏时长 / 手势速度阈值），由组合根注入
+    private let uiConfiguration: PlayerKitConfiguration.UI
     /// 缓存播放编排（与列表共用同一实现，保证单一控制流）
     private let playback: DYPlaybackCoordinating
     /// 全屏时支持的屏幕方向，默认横屏
@@ -99,7 +103,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 滑动调节亮度、音量、进度时的提示浮层
     private let gestureHUDView = FullscreenGestureHUDView()
     /// 画面滑动手势控制器
-    private lazy var gestureController = FullscreenVideoGestureController(hudView: gestureHUDView)
+    private lazy var gestureController = FullscreenVideoGestureController(
+        hudView: gestureHUDView,
+        speedThreshold: uiConfiguration.gestureSpeedThreshold
+    )
 
     /// 控制器释放时的日志，便于排查内存是否正确释放
     deinit {
@@ -120,13 +127,15 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         aspectRatio: Double?,
         fullscreenOrientationMask: UIInterfaceOrientationMask = .landscapeRight,
         player: DYVideoPlayerSession,
-        playback: DYPlaybackCoordinating
+        playback: DYPlaybackCoordinating,
+        uiConfiguration: PlayerKitConfiguration.UI = .init()
     ) {
         self.videoURL = videoURL
         self.currentTime = currentTime
         self.aspectRatio = aspectRatio
         self.player = player
         self.playback = playback
+        self.uiConfiguration = uiConfiguration
         self.fullscreenOrientationMask = fullscreenOrientationMask
         self.activeOrientationMask = fullscreenOrientationMask
         super.init(nibName: nil, bundle: nil)
@@ -162,7 +171,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         view.addGestureRecognizer(singleTapGesture)
         view.addGestureRecognizer(doubleTapGesture)
         centerPlayButton.addTarget(self, action: #selector(handleCenterPlayButtonTapped), for: .touchUpInside)
-        player.multicastDelegate.add(self)
+        playerSubscription = player.multicastDelegate.subscribe(self)
         currentSpeed = playback.configuration.playbackRate
         updateSpeedButtonTitle()
         playVideo()
@@ -574,7 +583,7 @@ extension FullscreenVideoViewController {
     /// 重新开启控制层的自动隐藏定时器
     private func scheduleControlsAutoHide() {
         cancelControlsAutoHide()
-        controlsAutoHideTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
+        controlsAutoHideTimer = Timer.scheduledTimer(withTimeInterval: uiConfiguration.controlsAutoHide, repeats: false) { [weak self] _ in
             self?.hideControls(animated: true)
         }
     }

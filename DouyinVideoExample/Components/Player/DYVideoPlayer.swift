@@ -14,7 +14,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
     // MARK: - Public Properties
     
     /// 播放器回调代理（向后兼容，设置时自动同步到 multicastDelegate）
-    /// 新代码建议直接使用 multicastDelegate.add() 订阅
+    /// 新代码请使用 `multicastDelegate.subscribe(_:)`：返回的句柄释放时会自动注销
     public weak var delegate: DYVideoPlayerDelegate? {
         didSet {
             if let delegate = delegate {
