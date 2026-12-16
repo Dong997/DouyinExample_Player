@@ -635,6 +635,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
     }
 
+    /// 退出日志：核对播放器视图迁回后的真实几何。
+    ///
+    /// 现象"画面高度等于设备高度"通常来自两处：① 迁移时播放器视图仍带着全屏高度的 frame，
+    /// 约束还没生效就先被下一帧渲染；② 填充方式仍停在 `.aspectFill`，把画面拉满整个容器。
+    /// 这里把 cell 容器、它的子视图（播放器视图）以及当前 gravity 一并打出来。
+    func logPostExitGeometry(cellContainer: UIView) {
+        let subviews = cellContainer.subviews
+            .map { "\(type(of: $0))=\($0.frame.dyLogString)" }
+            .joined(separator: " | ")
+        AppLog.ui.info("Fullscreen exit geometry: cellContainer=\(cellContainer.frame.dyLogString, privacy: .public), bounds=\(cellContainer.bounds.dyLogString, privacy: .public), inWindow=\(cellContainer.window != nil, privacy: .public), subviews=[\(subviews, privacy: .public)], gravity=\(String(describing: self.playback.configuration.videoGravity), privacy: .public), containerFrameMode=\(self.isContainerInFrameMode, privacy: .public)")
+    }
+
     private func hideSpeedSelector() {
         isSpeedSelectorVisible = false
         speedSelectorContainerView.isHidden = true

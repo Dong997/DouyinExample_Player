@@ -228,10 +228,20 @@ final class FullscreenOverlayController {
             return
         }
         // 关键顺序：先把画面迁回原 cell 并恢复约束，再移除容器，中间不存在"两边都没有画面"的帧
+        //
+        // 迁移前必须把内容页从"frame 模式"复位成约束模式：
+        // 收缩动画结束后容器仍是 frame 模式、尺寸是退出瞬间的全屏高度，
+        // 播放器视图带着这个 frame 迁回 cell，会先按设备高度渲染一帧甚至停留（aspectFill 下即"被拉满"）。
+        content?.syncGeometryToWindow()
         content?.restorePlaybackAfterExit()
         let callback = onDismiss
         onDismiss = nil
         callback?()
+        // 迁移后立刻布局，避免播放器视图在新容器里还用旧 frame 渲染
+        if let originView {
+            originView.layoutIfNeeded()
+            content?.logPostExitGeometry(cellContainer: originView)
+        }
 
         content?.view.removeFromSuperview()
         container.removeFromSuperview()
