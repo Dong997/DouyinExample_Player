@@ -335,7 +335,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         updatePlaybackConfiguration { configuration in
             configuration.videoGravity = .aspectFit
         }
-        playback.playWithCache(originalURL: videoURL, in: playerContainerView, seekTo: currentTime, use: nil)
+        playback.playWithCache(originalURL: videoURL, in: playerContainerView, seekTo: currentTime, use: nil, forceReload: false)
     }
 
     private func updatePlaybackConfiguration(_ update: (inout DYVideoPlayerConfiguration) -> Void) {

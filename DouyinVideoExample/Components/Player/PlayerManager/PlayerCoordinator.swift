@@ -111,6 +111,11 @@ class PlayerCoordinator: NSObject {
         self.resumeTimeStore = resumeTimeStore
         self.networkMonitor = networkMonitor ?? .shared
         super.init()
+        // 把「实例是否在用」的所有权判定交给对象池：池不认识 playerMap / 最近播放缓存，必须靠回调打通
+        playback.setPlayerInUseProvider { [weak self] player in
+            guard let self else { return false }   // coordinator 已销毁：其映射表随之失效，池按未在用处理，避免无限新建
+            return self.isPlayerInUse(player)
+        }
         bindNetworkStatus()
     }
 
@@ -139,7 +144,7 @@ class PlayerCoordinator: NSObject {
               let containerView = failure.containerView else { return }
 
         AppLog.player.info("Network recovered, retrying playback at index \(failure.indexPath.item)")
-        playVideo(at: failure.indexPath, video: video, containerView: containerView, videos: failure.videos)
+        playVideo(at: failure.indexPath, video: video, containerView: containerView, videos: failure.videos, forceReload: true)
     }
 
     deinit {
@@ -166,7 +171,8 @@ class PlayerCoordinator: NSObject {
     ///   - video: 视频模型
     ///   - containerView: 承载播放器画面的视图
     ///   - videos: 完整视频列表（用于预加载播放器管理）
-    func playVideo(at indexPath: IndexPath, video: VideoModel, containerView: UIView, videos: [VideoModel]) {
+    ///   - forceReload: 是否强制重建 AVPlayerItem（失败重试 / 网络恢复重试传 true，正常播放传 false 以保留同 URL 快路径）
+    func playVideo(at indexPath: IndexPath, video: VideoModel, containerView: UIView, videos: [VideoModel], forceReload: Bool = false) {
         let index = indexPath.item
         AppLog.flicker.info("[FlickerTrace] Coordinator playVideo begin index=\(index), currentIndex=\(String(describing: self.currentPlayingIndexPath)), currentPlayer=\(self.playerIdentity(self.currentPlayer)), currentPlayerState=\(String(describing: self.currentPlayer.state)), currentContainerSet=\(self.currentPlayer.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent)")
 
@@ -234,11 +240,11 @@ class PlayerCoordinator: NSObject {
 
         let resumeTime = resumeTimeStore.resumeTime(for: video.id)
         if resumeTime > 0 {
-            AppLog.player.info("Coordinator request play index=\(index), resumeTime=\(resumeTime)")
-            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: resumeTime, use: player)
+            AppLog.player.info("Coordinator request play index=\(index), resumeTime=\(resumeTime), forceReload=\(forceReload)")
+            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: resumeTime, use: player, forceReload: forceReload)
         } else {
-            AppLog.player.info("Coordinator request play index=\(index), resumeTime=nil")
-            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: player)
+            AppLog.player.info("Coordinator request play index=\(index), resumeTime=nil, forceReload=\(forceReload)")
+            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: player, forceReload: forceReload)
         }
 
         // 预加载就绪的播放器已渲染首帧，attach 后画面立即可见
@@ -321,7 +327,7 @@ class PlayerCoordinator: NSObject {
                     player.resume()
                 }
             } else {
-                playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: nil)
+                playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: nil, forceReload: false)
             }
         } else {
             if player.state != .playing {
@@ -345,7 +351,7 @@ class PlayerCoordinator: NSObject {
                 player.resume()
             }
         } else {
-            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: currentTime, use: nil)
+            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: currentTime, use: nil, forceReload: false)
         }
         currentPlayingIndexPath = indexPath
         currentVideoID = video.id
@@ -448,12 +454,15 @@ class PlayerCoordinator: NSObject {
         }
     }
 
-    /// 检查播放器是否正在使用中（在 playerMap 中或为当前播放器）
+    /// 检查播放器是否正在使用中（当前播放、预热中的 playerMap、待暂停的旧播放器、最近播放缓存）
     /// - Parameter player: 待检查的播放器实例
     /// - Returns: 是否正在使用
     private func isPlayerInUse(_ player: DYVideoPlayer) -> Bool {
         if player === currentPlayer { return true }
-        return playerMap.values.contains(where: { $0 === player })
+        if player === pendingPausePlayer { return true }
+        if playerMap.values.contains(where: { $0 === player }) { return true }
+        if recentlyPlayedCache.contains(where: { $0.player === player }) { return true }
+        return false
     }
 
     /// 清理 recentlyPlayedCache 中指向指定播放器实例的所有条目
@@ -630,7 +639,8 @@ extension PlayerCoordinator: DYVideoPlayerDelegate {
                         originalURL: retryURL,
                         in: context.containerView,
                         seekTo: nil,
-                        use: player
+                        use: player,
+                        forceReload: true
                     )
                 }
                 return

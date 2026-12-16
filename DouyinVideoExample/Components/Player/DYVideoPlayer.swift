@@ -225,11 +225,14 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
         playerView.isHidden = true
     }
 
-    public func play(url: URL, originalURL: URL? = nil, in view: UIView, seekTo: TimeInterval? = nil) {
+    /// - Parameter forceReload: 为 true 时跳过「同 URL 直接 resume」的快路径，强制重建 AVPlayerItem 重新拉流。
+    ///   正常播放保持 false（复用快路径，不产生额外重建）；失败重试必须传 true，
+    ///   否则同 URL + player 非空时只会 resume 已经失败的 item，重试不会真正重新拉流。
+    public func play(url: URL, originalURL: URL? = nil, in view: UIView, seekTo: TimeInterval? = nil, forceReload: Bool = false) {
         assertMainThread()
-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play begin player=\(self.debugIdentity), url=\(url.lastPathComponent), currentURL=\(String(describing: self.currentURL?.lastPathComponent)), sameURL=\(self.currentURL == url), state=\(String(describing: self.state)), oldContainerSet=\(self.containerView != nil), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16)), seek=\(String(describing: seekTo))")
+        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play begin player=\(self.debugIdentity), url=\(url.lastPathComponent), currentURL=\(String(describing: self.currentURL?.lastPathComponent)), sameURL=\(self.currentURL == url), forceReload=\(forceReload), state=\(String(describing: self.state)), oldContainerSet=\(self.containerView != nil), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16)), seek=\(String(describing: seekTo))")
 
-        if currentURL == url, player != nil {
+        if !forceReload, currentURL == url, player != nil {
             updateContainer(view)
 
             if let time = seekTo {

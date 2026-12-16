@@ -54,13 +54,14 @@ public final class DYPlaybackService {
         originalURL: URL,
         in view: UIView,
         seekTo: TimeInterval? = nil,
-        use targetPlayer: DYVideoPlayerSession? = nil
+        use targetPlayer: DYVideoPlayerSession? = nil,
+        forceReload: Bool = false
     ) {
         let p: DYVideoPlayerSession = targetPlayer ?? player
         configure(p)
         let proxyURL = VideoCacheManager.shared.getProxyURL(for: originalURL)
-        AppLog.player.info("PlaybackService playWithCache original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), seek=\(String(describing: seekTo)), playerState=\(String(describing: p.state))")
-        p.play(url: proxyURL, originalURL: originalURL, in: view, seekTo: seekTo)
+        AppLog.player.info("PlaybackService playWithCache original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), seek=\(String(describing: seekTo)), forceReload=\(forceReload), playerState=\(String(describing: p.state))")
+        p.play(url: proxyURL, originalURL: originalURL, in: view, seekTo: seekTo, forceReload: forceReload)
     }
 
     public func preload(originalURL: URL, use targetPlayer: DYVideoPlayer) {

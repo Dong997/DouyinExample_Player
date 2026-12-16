@@ -162,7 +162,7 @@ public protocol DYVideoPlayerInput {
     ///   - originalURL: 原始视频URL (可选，用于元数据记录或重试逻辑对比)
     ///   - view: 承载视频画面的父视图
     ///   - seekTo: 起始播放时间
-    func play(url: URL, originalURL: URL?, in view: UIView, seekTo: TimeInterval?)
+    func play(url: URL, originalURL: URL?, in view: UIView, seekTo: TimeInterval?, forceReload: Bool)
     
     /// 暂停播放
     func pause()

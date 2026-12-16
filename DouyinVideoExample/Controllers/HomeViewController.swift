@@ -26,8 +26,11 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     /// 标记是否已触发首次视频播放，避免 reloadData 后硬编码延迟
     private var hasPlayedFirstVideo = false
 
-    /// 中心可见视频播放确认任务。首播、滚动停止、程序滚动结束统一走这一条路径。
-    private var centerPlaybackWorkItem: DispatchWorkItem?
+    /// 用户主动暂停标记：为 true 时任何自动播放路径都不得恢复播放，直到用户自己恢复或切换到别的视频
+    private var isUserPaused = false
+
+    /// 中心播放触发的重入保护：playVideo 会触发布局，布局回调会再次进入同一个判定方法
+    private var isEnsuringCenterPlayback = false
 
     /// 追加推荐视频后需要滚动到的首条索引；等待 collectionView 增量插入完成后再执行。
     private var pendingRecommendedIndexPath: IndexPath?
@@ -121,11 +124,13 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         restorePlayerIfNeeded()
+        // 与真实播放状态对齐：从详情页/全屏返回后暂停标记不能滞后，否则会误拦截后续自动播放
+        isUserPaused = viewModel.currentPlayer.state == .paused
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        scheduleVisibleCenterPlayback(reason: "viewDidAppear", retryCount: 40, delay: 0.05)
+        ensureVisibleCenterVideoPlaying(reason: "viewDidAppear")
     }
 
     override func viewDidLayoutSubviews() {
@@ -137,6 +142,9 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
                 layout.invalidateLayout()
             }
         }
+        // 布局完成即视为 cell 已就绪的确定事件，替代原来的定时轮询兜底
+        guard collectionView.bounds.width > 0, collectionView.bounds.height > 0 else { return }
+        ensureVisibleCenterVideoPlaying(reason: "viewDidLayoutSubviews")
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -221,8 +229,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
                 }
                 if state == .playing {
                     self?.hasPlayedFirstVideo = true
-                    self?.centerPlaybackWorkItem?.cancel()
-                    self?.centerPlaybackWorkItem = nil
                     self?.fadeOutCoverImage()
                 }
             }
@@ -315,7 +321,8 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
             hasPlayedFirstVideo = false
             collectionView.reloadData()
             runPendingRecommendedPlaybackIfNeeded()
-            scheduleVisibleCenterPlayback(reason: "videosReload", retryCount: 40, delay: 0.05)
+            collectionView.layoutIfNeeded()
+            ensureVisibleCenterVideoPlaying(reason: "videosReload")
             return
         }
 
@@ -325,26 +332,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
         } completion: { [weak self] _ in
             guard let self = self else { return }
             self.runPendingRecommendedPlaybackIfNeeded()
-            self.scheduleVisibleCenterPlayback(reason: "videosInserted", retryCount: 10, delay: 0.04)
+            self.ensureVisibleCenterVideoPlaying(reason: "videosInserted")
         }
     }
 
-    private func scheduleVisibleCenterPlayback(reason: String, retryCount: Int = 6, delay: TimeInterval = 0.04) {
-        centerPlaybackWorkItem?.cancel()
-        AppLog.ui.info("Home schedule center playback reason=\(reason), retryCount=\(retryCount), videos=\(self.viewModel.videos.count), windowReady=\(self.view.window != nil)")
-
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            if self.ensureVisibleCenterVideoPlaying(reason: reason) {
-                return
-            }
-            guard retryCount > 0 else { return }
-            self.scheduleVisibleCenterPlayback(reason: reason, retryCount: retryCount - 1, delay: delay)
-        }
-        centerPlaybackWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
-    }
-
+    /// 由「布局完成 / 可见性变化」等确定事件驱动：把中心可见视频拉起播放。
+    ///
+    /// 不再使用定时轮询兜底；判定「该不该播」除了 `.playing` 还包含用户手动暂停：
+    /// 同一 index 且用户主动暂停时直接返回，避免恢复播放覆盖用户意图。
     @discardableResult
     private func ensureVisibleCenterVideoPlaying(reason: String) -> Bool {
         guard isViewLoaded, view.window != nil, !viewModel.videos.isEmpty else {
@@ -364,11 +359,29 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
             return false
         }
 
+        // 目标视频变了：用户此前的暂停意图只对原来那条视频有效
+        if viewModel.currentPlayingIndexPath != indexPath {
+            isUserPaused = false
+        }
+
         let player = viewModel.currentPlayer
-        AppLog.ui.info("Home center playback reason=\(reason), index=\(indexPath.item), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: player.state)), point=\(String(describing: visiblePoint))")
-        if viewModel.currentPlayingIndexPath == indexPath, player.state == .playing {
-            hasPlayedFirstVideo = true
-            return true
+        AppLog.ui.debug("Home center playback reason=\(reason), index=\(indexPath.item), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), userPaused=\(self.isUserPaused), playerState=\(String(describing: player.state))")
+
+        if viewModel.currentPlayingIndexPath == indexPath {
+            if isUserPaused {
+                AppLog.ui.info("Home center playback skipped by user pause reason=\(reason), index=\(indexPath.item)")
+                return true
+            }
+            // 同一条视频已在播放/准备中就不再重复发起，避免 updateContainer 触发布局后自触发重建
+            switch player.state {
+            case .playing, .preparing, .buffering:
+                if player.state == .playing {
+                    hasPlayedFirstVideo = true
+                }
+                return true
+            default:
+                break
+            }
         }
 
         guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else {
@@ -376,8 +389,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
             return false
         }
 
+        // playVideo 会改动约束并触发一次布局，布局回调又会回到本方法；用重入标记防止自触发重建
+        guard !isEnsuringCenterPlayback else { return false }
+        isEnsuringCenterPlayback = true
+        defer { isEnsuringCenterPlayback = false }
+
+        AppLog.ui.info("Home center playback start reason=\(reason), index=\(indexPath.item), userPaused=\(self.isUserPaused)")
         _ = playVideo(at: indexPath, with: cell)
-        return viewModel.currentPlayer.state == .playing
+        return true
     }
 
     private func presentFullscreen(for indexPath: IndexPath) {
@@ -502,36 +521,36 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
             }
         }
 
-        if viewModel.currentPlayingIndexPath == indexPath, viewModel.currentPlayer.state != .playing {
+        if viewModel.currentPlayingIndexPath == indexPath, !isUserPaused, viewModel.currentPlayer.state != .playing {
             AppLog.ui.info("Home willDisplay resumes current index=\(index), state=\(String(describing: self.viewModel.currentPlayer.state))")
             _ = playVideo(at: indexPath, with: videoCell)
         }
 
         if !hasPlayedFirstVideo, indexPath.item == 0 {
             AppLog.ui.info("Home willDisplay triggers first play index=0")
-            scheduleVisibleCenterPlayback(reason: "firstWillDisplay", retryCount: 20, delay: 0.03)
+            ensureVisibleCenterVideoPlaying(reason: "firstWillDisplay")
         }
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        viewModel.togglePlayPause()
+        togglePlayPauseByUser()
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDecelerating offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
-        scheduleVisibleCenterPlayback(reason: "didEndDecelerating")
+        ensureVisibleCenterVideoPlaying(reason: "didEndDecelerating")
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDragging decelerate=\(decelerate), offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
         if !decelerate {
-            scheduleVisibleCenterPlayback(reason: "didEndDragging")
+            ensureVisibleCenterVideoPlaying(reason: "didEndDragging")
         }
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndScrollingAnimation offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
-        scheduleVisibleCenterPlayback(reason: "didEndScrollingAnimation")
+        ensureVisibleCenterVideoPlaying(reason: "didEndScrollingAnimation")
     }
 
     private func centeredVisibleIndexPath() -> IndexPath? {
@@ -573,7 +592,14 @@ extension HomeViewController: DYPlayerControlViewDelegate {
     }
 
     func controlViewDidTapPlayPause(_ controlView: DYPlayerControlView) {
+        togglePlayPauseByUser()
+    }
+
+    /// 用户主动播放/暂停：记录用户意图，自动播放路径不得覆盖
+    private func togglePlayPauseByUser() {
         viewModel.togglePlayPause()
+        isUserPaused = viewModel.currentPlayer.state != .playing
+        AppLog.ui.info("Home user toggled play/pause, isUserPaused=\(self.isUserPaused), state=\(String(describing: self.viewModel.currentPlayer.state))")
     }
 
     func controlViewDidTapFullscreen(_ controlView: DYPlayerControlView) {

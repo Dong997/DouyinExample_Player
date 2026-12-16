@@ -2929,10 +2929,28 @@ index 9e141c6..e3c035a 100644
          }
      }
 diff --git a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
-index 2f5cb9d..4bbee90 100644
+index 2f5cb9d..b162314 100644
 --- a/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
 +++ b/DouyinVideoExample/Components/Player/DYVideoPlayer.swift
-@@ -633,7 +633,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
+@@ -225,11 +225,14 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
+         playerView.isHidden = true
+     }
+ 
+-    public func play(url: URL, originalURL: URL? = nil, in view: UIView, seekTo: TimeInterval? = nil) {
++    /// - Parameter forceReload: 为 true 时跳过「同 URL 直接 resume」的快路径，强制重建 AVPlayerItem 重新拉流。
++    ///   正常播放保持 false（复用快路径，不产生额外重建）；失败重试必须传 true，
++    ///   否则同 URL + player 非空时只会 resume 已经失败的 item，重试不会真正重新拉流。
++    public func play(url: URL, originalURL: URL? = nil, in view: UIView, seekTo: TimeInterval? = nil, forceReload: Bool = false) {
+         assertMainThread()
+-        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play begin player=\(self.debugIdentity), url=\(url.lastPathComponent), currentURL=\(String(describing: self.currentURL?.lastPathComponent)), sameURL=\(self.currentURL == url), state=\(String(describing: self.state)), oldContainerSet=\(self.containerView != nil), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16)), seek=\(String(describing: seekTo))")
++        AppLog.flicker.info("[FlickerTrace] DYVideoPlayer play begin player=\(self.debugIdentity), url=\(url.lastPathComponent), currentURL=\(String(describing: self.currentURL?.lastPathComponent)), sameURL=\(self.currentURL == url), forceReload=\(forceReload), state=\(String(describing: self.state)), oldContainerSet=\(self.containerView != nil), targetContainer=\(String(ObjectIdentifier(view).hashValue, radix: 16)), seek=\(String(describing: seekTo))")
+ 
+-        if currentURL == url, player != nil {
++        if !forceReload, currentURL == url, player != nil {
+             updateContainer(view)
+ 
+             if let time = seekTo {
+@@ -633,7 +636,7 @@ public class DYVideoPlayer: NSObject, DYVideoAdvancedControlInput {
      
      /// 为具体的 PlayerItem 添加监听 (status, loadedTimeRanges, DidPlayToEndTime)
      /// 添加观察者后立即检查 status 是否已就绪：
@@ -2941,11 +2959,303 @@ index 2f5cb9d..4bbee90 100644
      /// item.status 可能在 addPlayerItemObservers 调用前就已变为 .readyToPlay，
      /// 此时 KVO (.new) 不会触发，导致 handleStatusChange 永远不被调用、播放器无法自动播放
      private func addPlayerItemObservers(for item: AVPlayerItem?) {
+diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+index f3ae012..527dd0f 100644
+--- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
++++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
+@@ -335,7 +335,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         updatePlaybackConfiguration { configuration in
+             configuration.videoGravity = .aspectFit
+         }
+-        playback.playWithCache(originalURL: videoURL, in: playerContainerView, seekTo: currentTime, use: nil)
++        playback.playWithCache(originalURL: videoURL, in: playerContainerView, seekTo: currentTime, use: nil, forceReload: false)
+     }
+ 
+     private func updatePlaybackConfiguration(_ update: (inout DYVideoPlayerConfiguration) -> Void) {
+diff --git a/DouyinVideoExample/Components/Player/PlayerManager/DYPlaybackService.swift b/DouyinVideoExample/Components/Player/PlayerManager/DYPlaybackService.swift
+index 876f9a4..060814d 100644
+--- a/DouyinVideoExample/Components/Player/PlayerManager/DYPlaybackService.swift
++++ b/DouyinVideoExample/Components/Player/PlayerManager/DYPlaybackService.swift
+@@ -54,13 +54,14 @@ public final class DYPlaybackService {
+         originalURL: URL,
+         in view: UIView,
+         seekTo: TimeInterval? = nil,
+-        use targetPlayer: DYVideoPlayerSession? = nil
++        use targetPlayer: DYVideoPlayerSession? = nil,
++        forceReload: Bool = false
+     ) {
+         let p: DYVideoPlayerSession = targetPlayer ?? player
+         configure(p)
+         let proxyURL = VideoCacheManager.shared.getProxyURL(for: originalURL)
+-        AppLog.player.info("PlaybackService playWithCache original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), seek=\(String(describing: seekTo)), playerState=\(String(describing: p.state))")
+-        p.play(url: proxyURL, originalURL: originalURL, in: view, seekTo: seekTo)
++        AppLog.player.info("PlaybackService playWithCache original=\(originalURL.absoluteString), resolved=\(proxyURL.absoluteString), isProxy=\(proxyURL != originalURL), seek=\(String(describing: seekTo)), forceReload=\(forceReload), playerState=\(String(describing: p.state))")
++        p.play(url: proxyURL, originalURL: originalURL, in: view, seekTo: seekTo, forceReload: forceReload)
+     }
+ 
+     public func preload(originalURL: URL, use targetPlayer: DYVideoPlayer) {
+diff --git a/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerManager.swift b/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerManager.swift
+index 718bcff..5319e8e 100644
+--- a/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerManager.swift
++++ b/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerManager.swift
+@@ -11,8 +11,14 @@ public protocol DYPlaybackCoordinating: AnyObject {
+     func acquirePreloadPlayer() -> DYVideoPlayer?
+     func promoteToCurrent(_ player: DYVideoPlayer)
+ 
++    /// 注入「实例正在被使用」判定（当前播放 / 预热中 / 最近播放缓存）。
++    /// 对象池在回收复用一个实例前必须先询问该判定，避免把上层的在用实例回收掉，
++    /// 否则同一个实例会被两个 index 同时引用，之后一次 reset 会静默清空事件订阅。
++    /// - Parameter provider: 返回 true 表示该实例在用、禁止回收；传 nil 表示只保护池内的当前主播放器。
++    func setPlayerInUseProvider(_ provider: ((DYVideoPlayer) -> Bool)?)
++
+     func play(url: URL, in view: UIView, seekTo: TimeInterval?)
+-    func playWithCache(originalURL: URL, in view: UIView, seekTo: TimeInterval?, use targetPlayer: DYVideoPlayerSession?)
++    func playWithCache(originalURL: URL, in view: UIView, seekTo: TimeInterval?, use targetPlayer: DYVideoPlayerSession?, forceReload: Bool)
+     func preload(originalURL: URL, use targetPlayer: DYVideoPlayer)
+     func applyConfiguration(_ configuration: DYVideoPlayerConfiguration)
+     func pause()
+@@ -71,6 +77,10 @@ public final class DYPlayerManager {
+         playback.configure(player)
+     }
+ 
++    public func setPlayerInUseProvider(_ provider: ((DYVideoPlayer) -> Bool)?) {
++        pool.inUseProvider = provider
++    }
++
+     // MARK: - Playback
+ 
+     public func play(url: URL, in view: UIView, seekTo: TimeInterval? = nil) {
+@@ -81,9 +91,10 @@ public final class DYPlayerManager {
+         originalURL: URL,
+         in view: UIView,
+         seekTo: TimeInterval? = nil,
+-        use targetPlayer: DYVideoPlayerSession? = nil
++        use targetPlayer: DYVideoPlayerSession? = nil,
++        forceReload: Bool = false
+     ) {
+-        playback.playWithCache(originalURL: originalURL, in: view, seekTo: seekTo, use: targetPlayer)
++        playback.playWithCache(originalURL: originalURL, in: view, seekTo: seekTo, use: targetPlayer, forceReload: forceReload)
+     }
+ 
+     /// 使用指定播放器实例对资源做 `prepare`（会走缓存代理）。列表邻条预取应优先用 `VideoPreloadManager` + `VideoCacheManager.preload`，避免与 HTTP Range 预拉重复；本方法保留给需要「播放器已就绪」的场景。
+diff --git a/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerPool.swift b/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerPool.swift
+index 67bedea..5391d65 100644
+--- a/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerPool.swift
++++ b/DouyinVideoExample/Components/Player/PlayerManager/DYPlayerPool.swift
+@@ -16,6 +16,10 @@ public final class DYPlayerPool {
+     /// 池中最多保留的播放器实例数量（含当前正在使用的一个）。
+     public let maxPoolSize: Int
+ 
++    /// 上层注入的「实例正在被使用」判定（当前播放 / 预热中 / 最近播放缓存）。
++    /// 返回 true 的实例禁止被回收复用；对象池不认识上层的 index→player 映射，必须靠该回调打通所有权边界。
++    public var inUseProvider: ((DYVideoPlayer) -> Bool)?
++
+     private var currentPlayer: DYVideoPlayer
+     private var playerPool: [DYVideoPlayer] = []
+ 
+@@ -37,10 +41,10 @@ public final class DYPlayerPool {
+         playerPool.append(initial)
+     }
+ 
+-    /// 获取一个**与当前主播放器不同实例**的预加载槽位；若池已满且无法安全腾出槽位则返回 `nil`（调用方应跳过预加载或改用 `player` 直接播放当前实例）。
++    /// 获取一个**与当前主播放器不同实例**的预加载槽位；若池已满且无法安全腾出槽位则新建实例返回（不会回收仍在使用的实例）。
+     public func acquirePreloadPlayer() -> DYVideoPlayer? {
+         if let idle = playerPool.first(where: {
+-            $0 !== currentPlayer && ($0.state == .idle || $0.state == .finished || isErrorState($0.state))
++            !isInUse($0) && ($0.state == .idle || $0.state == .finished || isErrorState($0.state))
+         }) {
+             idle.reset()
+             markAsRecentlyUsed(idle)
+@@ -56,7 +60,8 @@ public final class DYPlayerPool {
+             return newPlayer
+         }
+ 
+-        let candidates = playerPool.filter { $0 !== currentPlayer }
++        // 只考虑不在使用中的实例：预热中 / 最近播放缓存 / playerMap 里的实例被回收会造成同一实例被两个 index 引用
++        let candidates = playerPool.filter { !isInUse($0) }
+ 
+         if let pausedVictim = candidates.first(where: { $0.state == .paused }) {
+             pausedVictim.stop()
+@@ -74,9 +79,12 @@ public final class DYPlayerPool {
+             return victim
+         }
+ 
+-        // 无法提供与 `currentPlayer` 分离的实例；勿用于「并行预加载另一条 index」。
+-        AppLog.player.warning("PlayerPool acquire failed, snapshot=\(self.debugSnapshotDescription)")
+-        return nil
++        // 池已满且全部实例都在使用中：宁可超出 maxPoolSize 新建，也不回收在用实例
++        let newPlayer = DYVideoPlayer()
++        newPlayer.isLooping = true
++        playerPool.append(newPlayer)
++        AppLog.player.warning("PlayerPool all instances in use, create overflow player=\(self.playerIdentity(newPlayer)), snapshot=\(self.debugSnapshotDescription)")
++        return newPlayer
+     }
+ 
+     /// 将配置应用到池内所有播放器实例。
+@@ -98,7 +106,7 @@ public final class DYPlayerPool {
+         guard !playerPool.contains(where: { $0 === player }) else { return }
+ 
+         while playerPool.count >= maxPoolSize {
+-            guard let idx = playerPool.firstIndex(where: { $0 !== currentPlayer && $0 !== player }) else {
++            guard let idx = playerPool.firstIndex(where: { $0 !== player && !isInUse($0) }) else {
+                 #if DEBUG
+                 assertionFailure("DYPlayerPool: pool at capacity and cannot evict; check maxPoolSize / ownership.")
+                 #endif
+@@ -114,6 +122,12 @@ public final class DYPlayerPool {
+         }
+     }
+ 
++    /// 实例是否正在被上层使用（当前主播放器，或 `inUseProvider` 判定为在用）
++    private func isInUse(_ player: DYVideoPlayer) -> Bool {
++        if player === currentPlayer { return true }
++        return inUseProvider?(player) == true
++    }
++
+     private func markAsRecentlyUsed(_ player: DYVideoPlayer) {
+         if let index = playerPool.firstIndex(of: player) {
+             playerPool.remove(at: index)
+diff --git a/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift b/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift
+index 41fc5e8..a62279d 100644
+--- a/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift
++++ b/DouyinVideoExample/Components/Player/PlayerManager/PlayerCoordinator.swift
+@@ -111,6 +111,11 @@ class PlayerCoordinator: NSObject {
+         self.resumeTimeStore = resumeTimeStore
+         self.networkMonitor = networkMonitor ?? .shared
+         super.init()
++        // 把「实例是否在用」的所有权判定交给对象池：池不认识 playerMap / 最近播放缓存，必须靠回调打通
++        playback.setPlayerInUseProvider { [weak self] player in
++            guard let self else { return false }   // coordinator 已销毁：其映射表随之失效，池按未在用处理，避免无限新建
++            return self.isPlayerInUse(player)
++        }
+         bindNetworkStatus()
+     }
+ 
+@@ -139,7 +144,7 @@ class PlayerCoordinator: NSObject {
+               let containerView = failure.containerView else { return }
+ 
+         AppLog.player.info("Network recovered, retrying playback at index \(failure.indexPath.item)")
+-        playVideo(at: failure.indexPath, video: video, containerView: containerView, videos: failure.videos)
++        playVideo(at: failure.indexPath, video: video, containerView: containerView, videos: failure.videos, forceReload: true)
+     }
+ 
+     deinit {
+@@ -166,7 +171,8 @@ class PlayerCoordinator: NSObject {
+     ///   - video: 视频模型
+     ///   - containerView: 承载播放器画面的视图
+     ///   - videos: 完整视频列表（用于预加载播放器管理）
+-    func playVideo(at indexPath: IndexPath, video: VideoModel, containerView: UIView, videos: [VideoModel]) {
++    ///   - forceReload: 是否强制重建 AVPlayerItem（失败重试 / 网络恢复重试传 true，正常播放传 false 以保留同 URL 快路径）
++    func playVideo(at indexPath: IndexPath, video: VideoModel, containerView: UIView, videos: [VideoModel], forceReload: Bool = false) {
+         let index = indexPath.item
+         AppLog.flicker.info("[FlickerTrace] Coordinator playVideo begin index=\(index), currentIndex=\(String(describing: self.currentPlayingIndexPath)), currentPlayer=\(self.playerIdentity(self.currentPlayer)), currentPlayerState=\(String(describing: self.currentPlayer.state)), currentContainerSet=\(self.currentPlayer.containerView != nil), targetContainer=\(String(ObjectIdentifier(containerView).hashValue, radix: 16)), url=\(video.videoURL.lastPathComponent)")
+ 
+@@ -234,11 +240,11 @@ class PlayerCoordinator: NSObject {
+ 
+         let resumeTime = resumeTimeStore.resumeTime(for: video.id)
+         if resumeTime > 0 {
+-            AppLog.player.info("Coordinator request play index=\(index), resumeTime=\(resumeTime)")
+-            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: resumeTime, use: player)
++            AppLog.player.info("Coordinator request play index=\(index), resumeTime=\(resumeTime), forceReload=\(forceReload)")
++            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: resumeTime, use: player, forceReload: forceReload)
+         } else {
+-            AppLog.player.info("Coordinator request play index=\(index), resumeTime=nil")
+-            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: player)
++            AppLog.player.info("Coordinator request play index=\(index), resumeTime=nil, forceReload=\(forceReload)")
++            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: player, forceReload: forceReload)
+         }
+ 
+         // 预加载就绪的播放器已渲染首帧，attach 后画面立即可见
+@@ -321,7 +327,7 @@ class PlayerCoordinator: NSObject {
+                     player.resume()
+                 }
+             } else {
+-                playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: nil)
++                playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: nil, use: nil, forceReload: false)
+             }
+         } else {
+             if player.state != .playing {
+@@ -345,7 +351,7 @@ class PlayerCoordinator: NSObject {
+                 player.resume()
+             }
+         } else {
+-            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: currentTime, use: nil)
++            playback.playWithCache(originalURL: video.videoURL, in: containerView, seekTo: currentTime, use: nil, forceReload: false)
+         }
+         currentPlayingIndexPath = indexPath
+         currentVideoID = video.id
+@@ -448,12 +454,15 @@ class PlayerCoordinator: NSObject {
+         }
+     }
+ 
+-    /// 检查播放器是否正在使用中（在 playerMap 中或为当前播放器）
++    /// 检查播放器是否正在使用中（当前播放、预热中的 playerMap、待暂停的旧播放器、最近播放缓存）
+     /// - Parameter player: 待检查的播放器实例
+     /// - Returns: 是否正在使用
+     private func isPlayerInUse(_ player: DYVideoPlayer) -> Bool {
+         if player === currentPlayer { return true }
+-        return playerMap.values.contains(where: { $0 === player })
++        if player === pendingPausePlayer { return true }
++        if playerMap.values.contains(where: { $0 === player }) { return true }
++        if recentlyPlayedCache.contains(where: { $0.player === player }) { return true }
++        return false
+     }
+ 
+     /// 清理 recentlyPlayedCache 中指向指定播放器实例的所有条目
+@@ -630,7 +639,8 @@ extension PlayerCoordinator: DYVideoPlayerDelegate {
+                         originalURL: retryURL,
+                         in: context.containerView,
+                         seekTo: nil,
+-                        use: player
++                        use: player,
++                        forceReload: true
+                     )
+                 }
+                 return
+diff --git a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift b/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
+index 6aae9eb..f1a418e 100644
+--- a/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
++++ b/DouyinVideoExample/Components/Player/Utils/DYVideoPlayerProtocol.swift
+@@ -162,7 +162,7 @@ public protocol DYVideoPlayerInput {
+     ///   - originalURL: 原始视频URL (可选，用于元数据记录或重试逻辑对比)
+     ///   - view: 承载视频画面的父视图
+     ///   - seekTo: 起始播放时间
+-    func play(url: URL, originalURL: URL?, in view: UIView, seekTo: TimeInterval?)
++    func play(url: URL, originalURL: URL?, in view: UIView, seekTo: TimeInterval?, forceReload: Bool)
+     
+     /// 暂停播放
+     func pause()
+diff --git a/DouyinVideoExample/Controllers/DetailViewController.swift b/DouyinVideoExample/Controllers/DetailViewController.swift
+index cd80bf0..7061675 100644
+--- a/DouyinVideoExample/Controllers/DetailViewController.swift
++++ b/DouyinVideoExample/Controllers/DetailViewController.swift
+@@ -115,7 +115,7 @@ class DetailViewController: UIViewController, DYOrientationConfigurable {
+                 player.resume()
+             }
+         } else {
+-            playback.playWithCache(originalURL: videoURL, in: videoContainerView, seekTo: seekTime, use: nil)
++            playback.playWithCache(originalURL: videoURL, in: videoContainerView, seekTo: seekTime, use: nil, forceReload: false)
+         }
+ 
+         hasTakenOverPlayer = true
 diff --git a/DouyinVideoExample/Controllers/HomeViewController.swift b/DouyinVideoExample/Controllers/HomeViewController.swift
-index c1df17f..b268c24 100644
+index c1df17f..1009a1e 100644
 --- a/DouyinVideoExample/Controllers/HomeViewController.swift
 +++ b/DouyinVideoExample/Controllers/HomeViewController.swift
-@@ -106,10 +106,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+@@ -26,8 +26,11 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+     /// 标记是否已触发首次视频播放，避免 reloadData 后硬编码延迟
+     private var hasPlayedFirstVideo = false
+ 
+-    /// 中心可见视频播放确认任务。首播、滚动停止、程序滚动结束统一走这一条路径。
+-    private var centerPlaybackWorkItem: DispatchWorkItem?
++    /// 用户主动暂停标记：为 true 时任何自动播放路径都不得恢复播放，直到用户自己恢复或切换到别的视频
++    private var isUserPaused = false
++
++    /// 中心播放触发的重入保护：playVideo 会触发布局，布局回调会再次进入同一个判定方法
++    private var isEnsuringCenterPlayback = false
+ 
+     /// 追加推荐视频后需要滚动到的首条索引；等待 collectionView 增量插入完成后再执行。
+     private var pendingRecommendedIndexPath: IndexPath?
+@@ -106,10 +109,10 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
  
          #if DEBUG
          if Self.shouldClearVideoCacheOnLaunch {
@@ -2958,6 +3268,190 @@ index c1df17f..b268c24 100644
  
          navigationController?.interactivePopGestureRecognizer?.delegate = self
          navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+@@ -121,11 +124,13 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
+         restorePlayerIfNeeded()
++        // 与真实播放状态对齐：从详情页/全屏返回后暂停标记不能滞后，否则会误拦截后续自动播放
++        isUserPaused = viewModel.currentPlayer.state == .paused
+     }
+ 
+     override func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
+-        scheduleVisibleCenterPlayback(reason: "viewDidAppear", retryCount: 40, delay: 0.05)
++        ensureVisibleCenterVideoPlaying(reason: "viewDidAppear")
+     }
+ 
+     override func viewDidLayoutSubviews() {
+@@ -137,6 +142,9 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+                 layout.invalidateLayout()
+             }
+         }
++        // 布局完成即视为 cell 已就绪的确定事件，替代原来的定时轮询兜底
++        guard collectionView.bounds.width > 0, collectionView.bounds.height > 0 else { return }
++        ensureVisibleCenterVideoPlaying(reason: "viewDidLayoutSubviews")
+     }
+ 
+     override func viewWillDisappear(_ animated: Bool) {
+@@ -221,8 +229,6 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+                 }
+                 if state == .playing {
+                     self?.hasPlayedFirstVideo = true
+-                    self?.centerPlaybackWorkItem?.cancel()
+-                    self?.centerPlaybackWorkItem = nil
+                     self?.fadeOutCoverImage()
+                 }
+             }
+@@ -315,7 +321,8 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+             hasPlayedFirstVideo = false
+             collectionView.reloadData()
+             runPendingRecommendedPlaybackIfNeeded()
+-            scheduleVisibleCenterPlayback(reason: "videosReload", retryCount: 40, delay: 0.05)
++            collectionView.layoutIfNeeded()
++            ensureVisibleCenterVideoPlaying(reason: "videosReload")
+             return
+         }
+ 
+@@ -325,26 +332,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+         } completion: { [weak self] _ in
+             guard let self = self else { return }
+             self.runPendingRecommendedPlaybackIfNeeded()
+-            self.scheduleVisibleCenterPlayback(reason: "videosInserted", retryCount: 10, delay: 0.04)
+-        }
+-    }
+-
+-    private func scheduleVisibleCenterPlayback(reason: String, retryCount: Int = 6, delay: TimeInterval = 0.04) {
+-        centerPlaybackWorkItem?.cancel()
+-        AppLog.ui.info("Home schedule center playback reason=\(reason), retryCount=\(retryCount), videos=\(self.viewModel.videos.count), windowReady=\(self.view.window != nil)")
+-
+-        let workItem = DispatchWorkItem { [weak self] in
+-            guard let self = self else { return }
+-            if self.ensureVisibleCenterVideoPlaying(reason: reason) {
+-                return
+-            }
+-            guard retryCount > 0 else { return }
+-            self.scheduleVisibleCenterPlayback(reason: reason, retryCount: retryCount - 1, delay: delay)
++            self.ensureVisibleCenterVideoPlaying(reason: "videosInserted")
+         }
+-        centerPlaybackWorkItem = workItem
+-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+     }
+ 
++    /// 由「布局完成 / 可见性变化」等确定事件驱动：把中心可见视频拉起播放。
++    ///
++    /// 不再使用定时轮询兜底；判定「该不该播」除了 `.playing` 还包含用户手动暂停：
++    /// 同一 index 且用户主动暂停时直接返回，避免恢复播放覆盖用户意图。
+     @discardableResult
+     private func ensureVisibleCenterVideoPlaying(reason: String) -> Bool {
+         guard isViewLoaded, view.window != nil, !viewModel.videos.isEmpty else {
+@@ -364,11 +359,29 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+             return false
+         }
+ 
++        // 目标视频变了：用户此前的暂停意图只对原来那条视频有效
++        if viewModel.currentPlayingIndexPath != indexPath {
++            isUserPaused = false
++        }
++
+         let player = viewModel.currentPlayer
+-        AppLog.ui.info("Home center playback reason=\(reason), index=\(indexPath.item), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), playerState=\(String(describing: player.state)), point=\(String(describing: visiblePoint))")
+-        if viewModel.currentPlayingIndexPath == indexPath, player.state == .playing {
+-            hasPlayedFirstVideo = true
+-            return true
++        AppLog.ui.debug("Home center playback reason=\(reason), index=\(indexPath.item), currentIndex=\(String(describing: self.viewModel.currentPlayingIndexPath)), userPaused=\(self.isUserPaused), playerState=\(String(describing: player.state))")
++
++        if viewModel.currentPlayingIndexPath == indexPath {
++            if isUserPaused {
++                AppLog.ui.info("Home center playback skipped by user pause reason=\(reason), index=\(indexPath.item)")
++                return true
++            }
++            // 同一条视频已在播放/准备中就不再重复发起，避免 updateContainer 触发布局后自触发重建
++            switch player.state {
++            case .playing, .preparing, .buffering:
++                if player.state == .playing {
++                    hasPlayedFirstVideo = true
++                }
++                return true
++            default:
++                break
++            }
+         }
+ 
+         guard let cell = collectionView.cellForItem(at: indexPath) as? VideoCell else {
+@@ -376,8 +389,14 @@ class HomeViewController: UIViewController, DYOrientationConfigurable {
+             return false
+         }
+ 
++        // playVideo 会改动约束并触发一次布局，布局回调又会回到本方法；用重入标记防止自触发重建
++        guard !isEnsuringCenterPlayback else { return false }
++        isEnsuringCenterPlayback = true
++        defer { isEnsuringCenterPlayback = false }
++
++        AppLog.ui.info("Home center playback start reason=\(reason), index=\(indexPath.item), userPaused=\(self.isUserPaused)")
+         _ = playVideo(at: indexPath, with: cell)
+-        return viewModel.currentPlayer.state == .playing
++        return true
+     }
+ 
+     private func presentFullscreen(for indexPath: IndexPath) {
+@@ -502,36 +521,36 @@ extension HomeViewController: UICollectionViewDelegate, UICollectionViewDataSour
+             }
+         }
+ 
+-        if viewModel.currentPlayingIndexPath == indexPath, viewModel.currentPlayer.state != .playing {
++        if viewModel.currentPlayingIndexPath == indexPath, !isUserPaused, viewModel.currentPlayer.state != .playing {
+             AppLog.ui.info("Home willDisplay resumes current index=\(index), state=\(String(describing: self.viewModel.currentPlayer.state))")
+             _ = playVideo(at: indexPath, with: videoCell)
+         }
+ 
+         if !hasPlayedFirstVideo, indexPath.item == 0 {
+             AppLog.ui.info("Home willDisplay triggers first play index=0")
+-            scheduleVisibleCenterPlayback(reason: "firstWillDisplay", retryCount: 20, delay: 0.03)
++            ensureVisibleCenterVideoPlaying(reason: "firstWillDisplay")
+         }
+     }
+ 
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+-        viewModel.togglePlayPause()
++        togglePlayPauseByUser()
+     }
+ 
+     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+         AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDecelerating offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
+-        scheduleVisibleCenterPlayback(reason: "didEndDecelerating")
++        ensureVisibleCenterVideoPlaying(reason: "didEndDecelerating")
+     }
+ 
+     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+         AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndDragging decelerate=\(decelerate), offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
+         if !decelerate {
+-            scheduleVisibleCenterPlayback(reason: "didEndDragging")
++            ensureVisibleCenterVideoPlaying(reason: "didEndDragging")
+         }
+     }
+ 
+     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+         AppLog.flicker.info("[FlickerTrace] Home scrollViewDidEndScrollingAnimation offset=\(String(describing: scrollView.contentOffset)), visible=\(self.collectionView.indexPathsForVisibleItems.map(\.item).sorted())")
+-        scheduleVisibleCenterPlayback(reason: "didEndScrollingAnimation")
++        ensureVisibleCenterVideoPlaying(reason: "didEndScrollingAnimation")
+     }
+ 
+     private func centeredVisibleIndexPath() -> IndexPath? {
+@@ -573,7 +592,14 @@ extension HomeViewController: DYPlayerControlViewDelegate {
+     }
+ 
+     func controlViewDidTapPlayPause(_ controlView: DYPlayerControlView) {
++        togglePlayPauseByUser()
++    }
++
++    /// 用户主动播放/暂停：记录用户意图，自动播放路径不得覆盖
++    private func togglePlayPauseByUser() {
+         viewModel.togglePlayPause()
++        isUserPaused = viewModel.currentPlayer.state != .playing
++        AppLog.ui.info("Home user toggled play/pause, isUserPaused=\(self.isUserPaused), state=\(String(describing: self.viewModel.currentPlayer.state))")
+     }
+ 
+     func controlViewDidTapFullscreen(_ controlView: DYPlayerControlView) {
 diff --git a/Podfile b/Podfile
 deleted file mode 100644
 index 4a4af38..0000000

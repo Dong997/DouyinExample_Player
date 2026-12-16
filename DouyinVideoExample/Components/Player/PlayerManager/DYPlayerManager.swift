@@ -11,8 +11,14 @@ public protocol DYPlaybackCoordinating: AnyObject {
     func acquirePreloadPlayer() -> DYVideoPlayer?
     func promoteToCurrent(_ player: DYVideoPlayer)
 
+    /// 注入「实例正在被使用」判定（当前播放 / 预热中 / 最近播放缓存）。
+    /// 对象池在回收复用一个实例前必须先询问该判定，避免把上层的在用实例回收掉，
+    /// 否则同一个实例会被两个 index 同时引用，之后一次 reset 会静默清空事件订阅。
+    /// - Parameter provider: 返回 true 表示该实例在用、禁止回收；传 nil 表示只保护池内的当前主播放器。
+    func setPlayerInUseProvider(_ provider: ((DYVideoPlayer) -> Bool)?)
+
     func play(url: URL, in view: UIView, seekTo: TimeInterval?)
-    func playWithCache(originalURL: URL, in view: UIView, seekTo: TimeInterval?, use targetPlayer: DYVideoPlayerSession?)
+    func playWithCache(originalURL: URL, in view: UIView, seekTo: TimeInterval?, use targetPlayer: DYVideoPlayerSession?, forceReload: Bool)
     func preload(originalURL: URL, use targetPlayer: DYVideoPlayer)
     func applyConfiguration(_ configuration: DYVideoPlayerConfiguration)
     func pause()
@@ -71,6 +77,10 @@ public final class DYPlayerManager {
         playback.configure(player)
     }
 
+    public func setPlayerInUseProvider(_ provider: ((DYVideoPlayer) -> Bool)?) {
+        pool.inUseProvider = provider
+    }
+
     // MARK: - Playback
 
     public func play(url: URL, in view: UIView, seekTo: TimeInterval? = nil) {
@@ -81,9 +91,10 @@ public final class DYPlayerManager {
         originalURL: URL,
         in view: UIView,
         seekTo: TimeInterval? = nil,
-        use targetPlayer: DYVideoPlayerSession? = nil
+        use targetPlayer: DYVideoPlayerSession? = nil,
+        forceReload: Bool = false
     ) {
-        playback.playWithCache(originalURL: originalURL, in: view, seekTo: seekTo, use: targetPlayer)
+        playback.playWithCache(originalURL: originalURL, in: view, seekTo: seekTo, use: targetPlayer, forceReload: forceReload)
     }
 
     /// 使用指定播放器实例对资源做 `prepare`（会走缓存代理）。列表邻条预取应优先用 `VideoPreloadManager` + `VideoCacheManager.preload`，避免与 HTTP Range 预拉重复；本方法保留给需要「播放器已就绪」的场景。

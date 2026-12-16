@@ -115,7 +115,7 @@ class DetailViewController: UIViewController, DYOrientationConfigurable {
                 player.resume()
             }
         } else {
-            playback.playWithCache(originalURL: videoURL, in: videoContainerView, seekTo: seekTime, use: nil)
+            playback.playWithCache(originalURL: videoURL, in: videoContainerView, seekTo: seekTime, use: nil, forceReload: false)
         }
 
         hasTakenOverPlayer = true

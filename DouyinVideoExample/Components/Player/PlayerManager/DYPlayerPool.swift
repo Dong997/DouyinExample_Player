@@ -16,6 +16,10 @@ public final class DYPlayerPool {
     /// 池中最多保留的播放器实例数量（含当前正在使用的一个）。
     public let maxPoolSize: Int
 
+    /// 上层注入的「实例正在被使用」判定（当前播放 / 预热中 / 最近播放缓存）。
+    /// 返回 true 的实例禁止被回收复用；对象池不认识上层的 index→player 映射，必须靠该回调打通所有权边界。
+    public var inUseProvider: ((DYVideoPlayer) -> Bool)?
+
     private var currentPlayer: DYVideoPlayer
     private var playerPool: [DYVideoPlayer] = []
 
@@ -37,10 +41,10 @@ public final class DYPlayerPool {
         playerPool.append(initial)
     }
 
-    /// 获取一个**与当前主播放器不同实例**的预加载槽位；若池已满且无法安全腾出槽位则返回 `nil`（调用方应跳过预加载或改用 `player` 直接播放当前实例）。
+    /// 获取一个**与当前主播放器不同实例**的预加载槽位；若池已满且无法安全腾出槽位则新建实例返回（不会回收仍在使用的实例）。
     public func acquirePreloadPlayer() -> DYVideoPlayer? {
         if let idle = playerPool.first(where: {
-            $0 !== currentPlayer && ($0.state == .idle || $0.state == .finished || isErrorState($0.state))
+            !isInUse($0) && ($0.state == .idle || $0.state == .finished || isErrorState($0.state))
         }) {
             idle.reset()
             markAsRecentlyUsed(idle)
@@ -56,7 +60,8 @@ public final class DYPlayerPool {
             return newPlayer
         }
 
-        let candidates = playerPool.filter { $0 !== currentPlayer }
+        // 只考虑不在使用中的实例：预热中 / 最近播放缓存 / playerMap 里的实例被回收会造成同一实例被两个 index 引用
+        let candidates = playerPool.filter { !isInUse($0) }
 
         if let pausedVictim = candidates.first(where: { $0.state == .paused }) {
             pausedVictim.stop()
@@ -74,9 +79,12 @@ public final class DYPlayerPool {
             return victim
         }
 
-        // 无法提供与 `currentPlayer` 分离的实例；勿用于「并行预加载另一条 index」。
-        AppLog.player.warning("PlayerPool acquire failed, snapshot=\(self.debugSnapshotDescription)")
-        return nil
+        // 池已满且全部实例都在使用中：宁可超出 maxPoolSize 新建，也不回收在用实例
+        let newPlayer = DYVideoPlayer()
+        newPlayer.isLooping = true
+        playerPool.append(newPlayer)
+        AppLog.player.warning("PlayerPool all instances in use, create overflow player=\(self.playerIdentity(newPlayer)), snapshot=\(self.debugSnapshotDescription)")
+        return newPlayer
     }
 
     /// 将配置应用到池内所有播放器实例。
@@ -98,7 +106,7 @@ public final class DYPlayerPool {
         guard !playerPool.contains(where: { $0 === player }) else { return }
 
         while playerPool.count >= maxPoolSize {
-            guard let idx = playerPool.firstIndex(where: { $0 !== currentPlayer && $0 !== player }) else {
+            guard let idx = playerPool.firstIndex(where: { $0 !== player && !isInUse($0) }) else {
                 #if DEBUG
                 assertionFailure("DYPlayerPool: pool at capacity and cannot evict; check maxPoolSize / ownership.")
                 #endif
@@ -112,6 +120,12 @@ public final class DYPlayerPool {
         if !playerPool.contains(where: { $0 === player }) {
             playerPool.append(player)
         }
+    }
+
+    /// 实例是否正在被上层使用（当前主播放器，或 `inUseProvider` 判定为在用）
+    private func isInUse(_ player: DYVideoPlayer) -> Bool {
+        if player === currentPlayer { return true }
+        return inUseProvider?(player) == true
     }
 
     private func markAsRecentlyUsed(_ player: DYVideoPlayer) {
