@@ -8,7 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		A11C0DE9F1D2A3B4C5D60001 /* HTTPMediaCache in Frameworks */ = {isa = PBXBuildFile; productRef = A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */; };
-		B69B01421FC962DD08D7911B /* Pods_DouyinVideoExample.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F7EEDCDB1CCE50EA7D574BF0 /* Pods_DouyinVideoExample.framework */; };
+		A11C0DE9F1D2A3B4C5D60006 /* Kingfisher in Frameworks */ = {isa = PBXBuildFile; productRef = A11C0DE9F1D2A3B4C5D60005 /* Kingfisher */; };
+		A11C0DE9F1D2A3B4C5D60009 /* SnapKit in Frameworks */ = {isa = PBXBuildFile; productRef = A11C0DE9F1D2A3B4C5D60008 /* SnapKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,12 +30,9 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		4B528065249D713540738ECB /* Pods-DouyinVideoExample.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-DouyinVideoExample.debug.xcconfig"; path = "Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.debug.xcconfig"; sourceTree = "<group>"; };
 		8F9DE0392EE9165000F35415 /* DouyinVideoExample.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DouyinVideoExample.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		8F9DE0522EE9165100F35415 /* DouyinVideoExampleTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DouyinVideoExampleTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8F9DE05C2EE9165100F35415 /* DouyinVideoExampleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DouyinVideoExampleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		EC112CCB0B6BD85C7BD18B7E /* Pods-DouyinVideoExample.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-DouyinVideoExample.release.xcconfig"; path = "Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample.release.xcconfig"; sourceTree = "<group>"; };
-		F7EEDCDB1CCE50EA7D574BF0 /* Pods_DouyinVideoExample.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_DouyinVideoExample.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -74,7 +72,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A11C0DE9F1D2A3B4C5D60001 /* HTTPMediaCache in Frameworks */,
-				B69B01421FC962DD08D7911B /* Pods_DouyinVideoExample.framework in Frameworks */,
+				A11C0DE9F1D2A3B4C5D60006 /* Kingfisher in Frameworks */,
+				A11C0DE9F1D2A3B4C5D60009 /* SnapKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -95,14 +94,6 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		40E2A9E6D693D1B817B6149C /* Frameworks */ = {
-			isa = PBXGroup;
-			children = (
-				F7EEDCDB1CCE50EA7D574BF0 /* Pods_DouyinVideoExample.framework */,
-			);
-			name = Frameworks;
-			sourceTree = "<group>";
-		};
 		8F9DE0302EE9165000F35415 = {
 			isa = PBXGroup;
 			children = (
@@ -110,8 +101,6 @@
 				8F9DE0552EE9165100F35415 /* DouyinVideoExampleTests */,
 				8F9DE05F2EE9165100F35415 /* DouyinVideoExampleUITests */,
 				8F9DE03A2EE9165000F35415 /* Products */,
-				CD7ABBF9443526C25FC1B334 /* Pods */,
-				40E2A9E6D693D1B817B6149C /* Frameworks */,
 			);
 			sourceTree = "<group>";
 		};
@@ -125,15 +114,6 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		CD7ABBF9443526C25FC1B334 /* Pods */ = {
-			isa = PBXGroup;
-			children = (
-				4B528065249D713540738ECB /* Pods-DouyinVideoExample.debug.xcconfig */,
-				EC112CCB0B6BD85C7BD18B7E /* Pods-DouyinVideoExample.release.xcconfig */,
-			);
-			path = Pods;
-			sourceTree = "<group>";
-		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -141,11 +121,9 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 8F9DE0652EE9165100F35415 /* Build configuration list for PBXNativeTarget "DouyinVideoExample" */;
 			buildPhases = (
-				BDF9677978F329A1F0961A1E /* [CP] Check Pods Manifest.lock */,
 				8F9DE0352EE9165000F35415 /* Sources */,
 				8F9DE0362EE9165000F35415 /* Frameworks */,
 				8F9DE0372EE9165000F35415 /* Resources */,
-				AC64C1ED464056C0E5D99452 /* [CP] Embed Pods Frameworks */,
 			);
 			buildRules = (
 			);
@@ -157,6 +135,8 @@
 			name = DouyinVideoExample;
 			packageProductDependencies = (
 				A11C0DE9F1D2A3B4C5D60002 /* HTTPMediaCache */,
+				A11C0DE9F1D2A3B4C5D60005 /* Kingfisher */,
+				A11C0DE9F1D2A3B4C5D60008 /* SnapKit */,
 			);
 			productName = DouyinVideoExample;
 			productReference = 8F9DE0392EE9165000F35415 /* DouyinVideoExample.app */;
@@ -239,6 +219,8 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */,
+				A11C0DE9F1D2A3B4C5D60004 /* XCRemoteSwiftPackageReference "Kingfisher" */,
+				A11C0DE9F1D2A3B4C5D60007 /* XCRemoteSwiftPackageReference "SnapKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 8F9DE03A2EE9165000F35415 /* Products */;
@@ -275,52 +257,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		AC64C1ED464056C0E5D99452 /* [CP] Embed Pods Frameworks */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-${CONFIGURATION}-input-files.xcfilelist",
-			);
-			inputPaths = (
-			);
-			name = "[CP] Embed Pods Frameworks";
-			outputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks-${CONFIGURATION}-output-files.xcfilelist",
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-DouyinVideoExample/Pods-DouyinVideoExample-frameworks.sh\"\n";
-			showEnvVarsInLog = 0;
-		};
-		BDF9677978F329A1F0961A1E /* [CP] Check Pods Manifest.lock */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
-				"${PODS_ROOT}/Manifest.lock",
-			);
-			name = "[CP] Check Pods Manifest.lock";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-				"$(DERIVED_FILE_DIR)/Pods-DouyinVideoExample-checkManifestLockResult.txt",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
-			showEnvVarsInLog = 0;
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		8F9DE0352EE9165000F35415 /* Sources */ = {
@@ -362,7 +298,6 @@
 /* Begin XCBuildConfiguration section */
 		8F9DE0662EE9165100F35415 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 4B528065249D713540738ECB /* Pods-DouyinVideoExample.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -393,7 +328,6 @@
 		};
 		8F9DE0672EE9165100F35415 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = EC112CCB0B6BD85C7BD18B7E /* Pods-DouyinVideoExample.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -664,6 +598,22 @@
 				minimumVersion = 1.0.3;
 			};
 		};
+		A11C0DE9F1D2A3B4C5D60004 /* XCRemoteSwiftPackageReference "Kingfisher" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/onevcat/Kingfisher.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 8.6.2;
+			};
+		};
+		A11C0DE9F1D2A3B4C5D60007 /* XCRemoteSwiftPackageReference "SnapKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/SnapKit/SnapKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 5.7.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -671,6 +621,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A11C0DE9F1D2A3B4C5D60003 /* XCRemoteSwiftPackageReference "HTTPMediaCache" */;
 			productName = HTTPMediaCache;
+		};
+		A11C0DE9F1D2A3B4C5D60005 /* Kingfisher */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A11C0DE9F1D2A3B4C5D60004 /* XCRemoteSwiftPackageReference "Kingfisher" */;
+			productName = Kingfisher;
+		};
+		A11C0DE9F1D2A3B4C5D60008 /* SnapKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A11C0DE9F1D2A3B4C5D60007 /* XCRemoteSwiftPackageReference "SnapKit" */;
+			productName = SnapKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

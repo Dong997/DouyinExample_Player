@@ -73,17 +73,15 @@
 - UIKit
 - AVFoundation
 - Combine
-- SnapKit
+- SnapKit（Swift Package）
 - HTTPMediaCache（Swift Package）
-- Kingfisher
-- NVActivityIndicatorView
-- CocoaPods（SnapKit / Kingfisher / NVActivityIndicatorView）
+- Kingfisher（Swift Package）
 
 ## 环境要求
 
 - iOS 15.0+（HTTPMediaCache 要求 iOS 15+）
 - Xcode 15.3+
-- CocoaPods
+- 无需 CocoaPods，全部三方依赖由 Swift Package Manager 解析
 
 ## 安装与运行
 
@@ -91,22 +89,18 @@
 
    ```bash
    git clone <repository-url>
-   cd DouyinVideoExample
+   cd DouyinExample_Player
    ```
 
-2. 安装 CocoaPods 依赖（HTTPMediaCache 由 Xcode 通过 Swift Package Manager 自动拉取）：
+2. 直接打开工程文件（不需要 `pod install`，也没有 `.xcworkspace`）：
 
    ```bash
-   pod install
+   open DouyinVideoExample.xcodeproj
    ```
 
-3. 打开工作空间：
+   Xcode 首次打开会自动解析 Swift Package 依赖（HTTPMediaCache、Kingfisher、SnapKit，含 HTTPMediaCache 的传递依赖 swift-nio），需要网络可用。
 
-   ```bash
-   open DouyinVideoExample.xcworkspace
-   ```
-
-4. 在 Xcode 中选择 `DouyinVideoExample` Scheme，运行到模拟器或真机。
+3. 在 Xcode 中选择 `DouyinVideoExample` Scheme，运行到模拟器或真机。
 
 > 注意：项目依赖远程视频地址，首次播放和预加载需要网络可用。
 
@@ -213,10 +207,9 @@ HomeViewModel.updatePreloadStrategy(...)
 
 ## 依赖说明
 
-- [SnapKit](https://github.com/SnapKit/SnapKit)：Swift 自动布局 DSL。
+- [SnapKit](https://github.com/SnapKit/SnapKit)：Swift 自动布局 DSL（Swift Package，`from: 5.7.1`）。
 - [HTTPMediaCache](https://github.com/sunimp/HTTPMediaCache)：Swift Package 实现的媒体代理缓存与 Range 预加载（替代原 KTVHTTPCache）。
-- [Kingfisher](https://github.com/onevcat/Kingfisher)：封面图片下载与缓存。
-- [NVActivityIndicatorView](https://github.com/ninjaprox/NVActivityIndicatorView)：加载动画组件。
+- [Kingfisher](https://github.com/onevcat/Kingfisher)：封面图片下载与缓存（Swift Package，`from: 8.6.2`）。
 
 ## License
 
