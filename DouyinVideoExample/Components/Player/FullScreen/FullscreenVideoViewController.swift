@@ -14,6 +14,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private let currentTime: TimeInterval
     /// 视频宽高比，用于按比例扩展布局
     private let aspectRatio: Double?
+    /// 进入全屏前的画面填充方式，退出时恢复，保证列表小窗观感不变
+    private var gravityBeforeFullscreen: DYVideoGravity = .aspectFit
     /// 播放器依赖，由外部注入
     /// 使用 DYVideoPlayerSession 协议，支持容器迁移、URL 比对等全屏场景所需能力
     private var player: DYVideoPlayerSession
@@ -191,6 +193,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         currentSpeed = playback.configuration.playbackRate
         updateSpeedButtonTitle()
         registerSystemInterruptionObservers()
+        gravityBeforeFullscreen = playback.configuration.videoGravity
         playVideo()
     }
 
@@ -335,11 +338,20 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
     private func beginExit() {
         guard !isExiting, !hasDismissed else { return }
+        // 退出开始时的几何只取一次，后面两处判断都用它，避免中途被刷新
+        let wasPortrait = isPortraitLayout
         // 时序：先把本页声明改回竖屏（isExiting 让 supportedInterfaceOrientations 变 .portrait），
         // 紧接着收闸门；两步紧挨着做，避免出现「页面已锁竖屏、App 级还允许横屏」的空交集窗口。
         isExiting = true
         orientationGate.exitFullscreen()
         cancelControlsAutoHide()
+        // 退出期间只留画面：控制层立刻收掉，避免回正时控件按新安全区重排闪一下
+        hideControls(animated: false)
+        // 仍处于横屏时把画面改成铺满：回正过程中屏幕上一直是实时画面（不是快照、也不是遮罩），
+        // 不会出现"竖屏框 + 上下大黑边"的整屏黑。
+        if !wasPortrait {
+            updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
+        }
         hideSpeedSelector()
         if isFastPlayingByLongPress {
             isFastPlayingByLongPress = false
@@ -348,7 +360,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         }
         refreshInterfaceOrientations()
 
-        if isPortraitLayout {
+        if wasPortrait {
             performDismiss()
         } else {
             requestPortraitBeforeDismiss()
@@ -432,6 +444,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         dismissFallbackWorkItem = nil
         dismiss(animated: true) { [weak self] in
             guard let self else { return }
+            // 画面已经（或马上）迁回列表小窗：恢复进全屏前的填充方式，小窗观感不变
+            self.updatePlaybackConfiguration { $0.videoGravity = self.gravityBeforeFullscreen }
             self.onDismiss?()
             self.onDismiss = nil
         }

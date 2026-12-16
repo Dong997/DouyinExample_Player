@@ -49,8 +49,7 @@ final class FullscreenVideoTransitioningDelegate: NSObject, UIViewControllerTran
     func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
         return FullscreenVideoDismissAnimator(
             originView: originView,
-            fullscreenOrientationMask: fullscreenOrientationMask,
-            prefersSimpleTransition: prefersSimpleTransition
+            fullscreenOrientationMask: fullscreenOrientationMask
         )
     }
 }
@@ -149,8 +148,6 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
     private weak var originView: UIView?
     /// 全屏方向掩码，用于确定横竖屏退出策略
     private let fullscreenOrientationMask: UIInterfaceOrientationMask
-    /// 是否跳过快照飞回，改用淡出（进全屏会转屏时为 true）
-    private let prefersSimpleTransition: Bool
     /// 转场动画时长
     private let animationDuration: TimeInterval = 0.24
     
@@ -158,15 +155,12 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
     /// - Parameters:
     ///   - originView: 原始小窗视频视图
     ///   - fullscreenOrientationMask: 当前全屏方向配置
-    ///   - prefersSimpleTransition: 是否跳过快照飞回
     init(
         originView: UIView?,
-        fullscreenOrientationMask: UIInterfaceOrientationMask,
-        prefersSimpleTransition: Bool = false
+        fullscreenOrientationMask: UIInterfaceOrientationMask
     ) {
         self.originView = originView
         self.fullscreenOrientationMask = fullscreenOrientationMask
-        self.prefersSimpleTransition = prefersSimpleTransition
         super.init()
     }
     
@@ -176,7 +170,7 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
     }
     
     /// 执行退出动画：
-    /// - 原 cell 仍可见：快照飞回该 cell 的当前位置（画面随后由退出回调迁回容器）
+    /// - 原 cell 仍可见：把真实的全屏视图形变到该 cell 的当前位置（画面全程可见，不出现黑帧）
     /// - 原 cell 已回收/不可见：退化为淡出缩放
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
         guard
@@ -198,14 +192,26 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
         containerView.insertSubview(toView, belowSubview: fromView)
         containerView.insertSubview(dimmingView, belowSubview: fromView)
 
-        // 回到原位置的路径：快照形变到原 cell 当前 frame
-        if !prefersSimpleTransition, let originView, originView.window != nil,
-           let snapshot = fromView.snapshotView(afterScreenUpdates: false) {
+        // 回到原位置的路径：直接对 fromView 做形变，让它缩到原 cell 当前 frame。
+        //
+        // 这里**不能**再用 `snapshotView(afterScreenUpdates:)` 做飞回快照：
+        // AVPlayerLayer 的画面是独立合成层，不会被视图快照捕获，
+        // 快照里只剩黑色背景 + 控制层，而快照出现的同时 `fromView.isHidden` 又把真实画面藏了起来，
+        // 于是"缩回小窗"的这 0.24s 实际上是一整块黑矩形 —— 就是用户看到的"黑一下再消失"。
+        // 改为对真实视图做 transform：视频层全程可见，且 transform 不触发 Auto Layout，内部布局不会跳。
+        if let originView, originView.window != nil {
             let targetFrame = originView.convert(originView.bounds, to: containerView)
-            snapshot.frame = containerView.bounds
-            snapshot.layer.masksToBounds = true
-            containerView.addSubview(snapshot)
-            fromView.isHidden = true
+            let sourceFrame = fromView.frame
+            let scaleX = sourceFrame.width > 0 ? targetFrame.width / sourceFrame.width : 1
+            let scaleY = sourceFrame.height > 0 ? targetFrame.height / sourceFrame.height : 1
+            let dx = targetFrame.midX - sourceFrame.midX
+            let dy = targetFrame.midY - sourceFrame.midY
+            let targetTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
+                .concatenating(CGAffineTransform(translationX: dx, y: dy))
+
+            fromView.layer.cornerRadius = 12
+            fromView.layer.cornerCurve = .continuous
+            fromView.layer.masksToBounds = true
 
             UIView.animate(
                 withDuration: animationDuration,
@@ -213,12 +219,13 @@ final class FullscreenVideoDismissAnimator: NSObject, UIViewControllerAnimatedTr
                 options: [.curveEaseInOut, .beginFromCurrentState]
             ) {
                 dimmingView.alpha = 0
-                snapshot.frame = targetFrame
+                fromView.transform = targetTransform
             } completion: { finished in
-                snapshot.removeFromSuperview()
                 dimmingView.removeFromSuperview()
-                fromView.isHidden = false
                 transitionContext.completeTransition(finished && !transitionContext.transitionWasCancelled)
+                fromView.transform = .identity
+                fromView.layer.cornerRadius = 0
+                fromView.layer.masksToBounds = false
             }
             return
         }
