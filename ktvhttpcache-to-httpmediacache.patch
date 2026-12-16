@@ -1,80 +1,374 @@
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
-index d462530..545a123 100644
+index 545a123..b1c841d 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenOverlayController.swift
-@@ -141,9 +141,14 @@ final class FullscreenOverlayController {
-         guard let window = overlayWindow, let content = content, !isDismissing else { return }
+@@ -99,6 +99,14 @@ final class FullscreenOverlayController {
+         contentVC.onRequestClose = { [weak self] in
+             self?.dismiss(animated: true)
+         }
++        // 横屏退出：阶段一（收缩）由浮层执行，阶段二（回正）由全屏页执行，
++        // 阶段三（对齐 + 淡出 + 迁移 + 收窗）再回到浮层
++        contentVC.onBeginExitShrink = { [weak self] completion in
++            self?.beginExitShrink(completion: completion)
++        }
++        contentVC.onFinishExit = { [weak self] in
++            self?.finishExitAfterAlign()
++        }
+ 
+         let window = UIWindow(windowScene: scene)
+         window.windowLevel = .normal + 1
+@@ -138,47 +146,86 @@ final class FullscreenOverlayController {
+     /// 触发方是全屏页（点击关闭 / 系统中断），这里只负责"形变 → 迁回 → 收窗"这一段。
+     /// 方向回正由全屏页在 `beginExit()` 里完成，并且在真正回正之后才调到这里。
+     func dismiss(animated: Bool) {
+-        guard let window = overlayWindow, let content = content, !isDismissing else { return }
++        guard overlayWindow != nil, content != nil, !isDismissing else { return }
          isDismissing = true
- 
--        let targetRect: CGRect? = originView.flatMap { origin in
--            guard origin.window != nil else { return nil }
--            return self.screenRect(of: origin, in: content.view)
-+        // 退出几何动画的前置条件（参考项目只在来源视图可用时才做 frame 转场；
-+        // 这里再补两条它没覆盖的：目标矩形必须仍落在屏幕内、播放器视图必须真的在容器里，
-+        // 否则动画中途只会是一块空黑，正是"从大变小"看起来别扭的原因之一）
-+        let targetRect: CGRect? = originView.flatMap { origin -> CGRect? in
-+            guard origin.window != nil, !origin.bounds.isEmpty else { return nil }
-+            let rect = self.screenRect(of: origin, in: content.view)
-+            guard rect.width > 1, rect.height > 1, rect.intersects(content.view.bounds) else { return nil }
-+            return rect
+-
+-        // 退出几何动画的前置条件（参考项目只在来源视图可用时才做 frame 转场；
+-        // 这里再补两条它没覆盖的：目标矩形必须仍落在屏幕内、播放器视图必须真的在容器里，
+-        // 否则动画中途只会是一块空黑，正是"从大变小"看起来别扭的原因之一）
+-        let targetRect: CGRect? = originView.flatMap { origin -> CGRect? in
+-            guard origin.window != nil, !origin.bounds.isEmpty else { return nil }
+-            let rect = self.screenRect(of: origin, in: content.view)
+-            guard rect.width > 1, rect.height > 1, rect.intersects(content.view.bounds) else { return nil }
+-            return rect
++        guard animated, let content else {
++            closeOverlay()
++            return
          }
- 
-         let finish = { [weak self] in
-@@ -163,11 +168,17 @@ final class FullscreenOverlayController {
-             self.orientationGate.exitFullscreen()
-         }
- 
--        guard animated, let targetRect else {
-+        guard animated else {
-             finish()
-             return
-         }
--        content.runExit(to: targetRect) { finish() }
-+        if let targetRect, content.hasAttachedPlayerView {
-+            // 来源 cell 仍可见且播放器视图在容器里：做真实视图形变（frame 动画）
-+            content.runExit(to: targetRect) { finish() }
++        if let rect = exitTargetRect(in: content), content.hasAttachedPlayerView {
++            // 竖屏退出：来源 cell 仍可见且播放器视图在容器里 → 真实视图形变
++            content.runExit(to: rect) { [weak self] in
++                self?.closeOverlay()
++            }
 +        } else {
 +            // 来源不可用 / 没有播放器视图：整页淡出，不做空缩放
-+            content.runFadeExit { finish() }
++            content.runFadeExit { [weak self] in
++                self?.closeOverlay()
++            }
 +        }
++    }
+ 
+-        let finish = { [weak self] in
+-            guard let self else { return }
+-            // 关键顺序：先把画面迁回原 cell 并恢复约束，再收窗口。
+-            // 迁移在同一 runloop 内完成且浮层仍覆盖着落点，中间不存在"两边都没有画面"的帧。
+-            self.content?.restorePlaybackAfterExit()
+-            let callback = self.onDismiss
+-            self.onDismiss = nil
+-            callback?()
+-            window.isHidden = true
+-            window.rootViewController = nil
+-            self.overlayWindow = nil
+-            self.content = nil
+-            self.isDismissing = false
+-            // 兜底：任何路径退出都要收闸门（正常路径已在全屏页 beginExit 里收过，这里幂等）
+-            self.orientationGate.exitFullscreen()
++    /// 横屏退出的阶段一：仍在横屏时把画面等比缩到目标卡片（背景与控制层一起淡出）。
++    /// 目标矩形用屏幕坐标中转换算，横屏坐标系里宽高自然是互换的，
++    /// 转回竖屏后与卡片实际大小一致，不会出现"转完再跳一下"。
++    private func beginExitShrink(completion: @escaping () -> Void) {
++        guard let content, !isDismissing else {
++            completion()
++            return
++        }
++        isDismissing = true
++        guard let rect = exitTargetRect(in: content), content.hasAttachedPlayerView else {
++            // 前置条件不满足：直接淡出收尾，不做收缩
++            content.runFadeExit { [weak self] in
++                self?.closeOverlay()
++            }
++            return
+         }
++        content.runExit(to: rect) { completion() }
++    }
+ 
+-        guard animated else {
+-            finish()
++    /// 横屏退出的阶段三：回正完成后，无动画把卡片对齐到竖屏下的 cell 矩形，
++    /// 再淡出并迁移播放器视图，最后收窗。
++    private func finishExitAfterAlign() {
++        guard let content else {
++            closeOverlay()
+             return
+         }
+-        if let targetRect, content.hasAttachedPlayerView {
+-            // 来源 cell 仍可见且播放器视图在容器里：做真实视图形变（frame 动画）
+-            content.runExit(to: targetRect) { finish() }
+-        } else {
+-            // 来源不可用 / 没有播放器视图：整页淡出，不做空缩放
+-            content.runFadeExit { finish() }
++        if let rect = exitTargetRect(in: content) {
++            content.alignCard(to: rect)
++        }
++        content.runFadeExit { [weak self] in
++            self?.closeOverlay()
++        }
++    }
++
++    /// 退出几何动画的前置条件：来源视图仍在 window、目标矩形有效、播放器视图确实在容器里
++    private func exitTargetRect(in content: FullscreenVideoViewController) -> CGRect? {
++        guard let originView, originView.window != nil, !originView.bounds.isEmpty else { return nil }
++        let rect = screenRect(of: originView, in: content.view)
++        guard rect.width > 1, rect.height > 1, rect.intersects(content.view.bounds) else { return nil }
++        return rect
++    }
++
++    /// 迁移播放器视图回原 cell、收窗、复位闸门：所有退出路径的统一收尾
++    private func closeOverlay() {
++        guard let window = overlayWindow else {
++            isDismissing = false
++            return
+         }
++        // 关键顺序：先把画面迁回原 cell 并恢复约束，再收窗口。
++        // 迁移在同一 runloop 内完成且浮层仍覆盖着落点，中间不存在"两边都没有画面"的帧。
++        content?.restorePlaybackAfterExit()
++        let callback = onDismiss
++        onDismiss = nil
++        callback?()
++        window.isHidden = true
++        window.rootViewController = nil
++        overlayWindow = nil
++        content = nil
++        isDismissing = false
++        // 兜底：任何路径退出都要收闸门（正常路径已在全屏页里收过，这里幂等）
++        orientationGate.exitFullscreen()
      }
  
      // MARK: - 坐标换算
 diff --git a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-index 354f914..8e9137d 100644
+index 8e9137d..f0eee08 100644
 --- a/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
 +++ b/DouyinVideoExample/Components/Player/FullScreen/FullscreenVideoViewController.swift
-@@ -732,6 +732,33 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
-             configuration.videoGravity = .aspectFit
+@@ -35,11 +35,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     private var isExiting = false
+     /// 进场等待旋转完成：强制横屏时先转屏、等真实回调到了再展开
+     private var pendingEntryAfterRotation = false
++    /// 退场等待回正完成：横屏退出时先收缩、收缩完再转屏
++    private var pendingFinishAfterRotation = false
++    /// 退出序列已开始（收缩 → 回正 → 收尾）防重入。
++    /// 与 `isExiting` 分开：`isExiting` 会改变方向声明，必须等收缩结束才能置位。
++    private var isExitSequenceStarted = false
+     private var hasDismissed = false
+-    private var pendingDismissAfterRotation = false
+-    private var dismissFallbackWorkItem: DispatchWorkItem?
+     /// 请求退出的回调（由浮层控制器实现：形变 → 迁回 → 收窗）
+     var onRequestClose: (() -> Void)?
++    /// 横屏退出的阶段一：请浮层把画面缩到目标卡片，完成后回调（随后才发回正请求）
++    var onBeginExitShrink: ((@escaping () -> Void) -> Void)?
++    /// 横屏退出的阶段三：回正完成后请浮层对齐 + 淡出 + 迁移 + 收窗
++    var onFinishExit: (() -> Void)?
+     
+     /// 承载播放器画面的容器视图
+     private lazy var playerContainerView: UIView = {
+@@ -127,7 +134,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         orientationGate.exitFullscreen()
+         NotificationCenter.default.removeObserver(self)
+         controlsAutoHideTimer?.invalidate()
+-        dismissFallbackWorkItem?.cancel()
+         AppLog.ui.debug("FullscreenVideoViewController deinit")
+     }
+ 
+@@ -250,6 +256,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         if pendingEntryAfterRotation, isSceneLandscape {
+             finishPendingEntry()
          }
-         playback.playWithCache(originalURL: videoURL, in: playerContainerView, seekTo: currentTime, use: nil, forceReload: false)
-+        // 兜底：`play` 对"同一个 URL 且已加载"会走快路径（只 resume、不重新挂载视图），
-+        // 进全屏前视频已加载但还没开始播放时最容易踩到 —— 结果就是播放器视图仍留在列表 cell 里，
-+        // 全屏容器空着只剩黑底。
-+        // 参考项目 AlloyPlayer 的转场来源视图就是播放器视图本身（`AlloyPlayerView` 始终存在），
-+        // 天然不会出现"容器里没有视图"，所以这里显式确保视图挂到全屏容器上。
-+        if player.containerView !== playerContainerView {
-+            player.updateContainer(playerContainerView)
-+        }
-+    }
-+
-+    /// 播放器视图是否真的挂在全屏容器里。
-+    /// 退出动画以它为前置条件：视图不在容器里时做收缩动画，中途只会是一块黑。
-+    var hasAttachedPlayerView: Bool {
-+        return player.containerView === playerContainerView
-+    }
-+
-+    /// 无来源可回归时整页淡出（不做空放大/缩小）
-+    func runFadeExit(completion: @escaping () -> Void) {
-+        UIView.animate(
-+            withDuration: 0.2,
-+            delay: 0,
-+            options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
-+        ) {
-+            self.view.alpha = 0
-+        } completion: { _ in
-+            completion()
++        // 退场兜底：几何已经回到竖屏就立刻收尾（不依赖转场回调）
++        if pendingFinishAfterRotation, isScenePortrait {
++            finishExitAfterRotation()
 +        }
      }
  
-     private func updatePlaybackConfiguration(_ update: (inout DYVideoPlayerConfiguration) -> Void) {
+     override func viewSafeAreaInsetsDidChange() {
+@@ -271,10 +281,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+             // 转场回调只是"最快路径"，真正的完成判定统一走 finishPendingEntry
+             // （iOS 26 上独立 window 未必收到这个回调）
+             self.finishPendingEntry()
+-            // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
+-            if self.pendingDismissAfterRotation, size.height >= size.width {
+-                self.performDismiss()
+-            }
+         }
+     }
+     
+@@ -352,39 +358,100 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+ 
+     /// 退出全屏
+     ///
+-    /// 顺序固定：归还长按倍速 → 关闸门 + 只声明竖屏 → 等待几何真正回正 → dismiss。
+-    /// 同步点不靠延时：iOS 16+ 用 `requestGeometryUpdate` 的 errorHandler 与
+-    /// `viewWillTransition` 完成回调；低版本用 `UIDevice` 方向 + `attemptRotationToDeviceOrientation()`，
+-    /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
++    /// 顺序固定（横屏退出改为"先缩后转"，避免整块画面先旋转再收缩）：
++    /// 归还长按倍速 → 收控制层 → 阶段一：窗口仍在横屏时把画面等比缩到目标卡片（背景淡出）
++    /// → 阶段二：收缩结束后才改方向声明 + 收闸门 + 请求回正（主动等待 + 布局兜底）
++    /// → 阶段三：回正完成后无动画对齐到竖屏 cell 矩形 → 淡出 → 迁回播放器 → 收窗。
++    /// 竖屏退出没有阶段二/三，直接交给浮层收缩或淡出。
+     private func beginExit() {
+-        guard !isExiting, !hasDismissed else { return }
+-        // 退出开始时的几何只取一次，后面两处判断都用它，避免中途被刷新
++        guard !isExitSequenceStarted, !hasDismissed else { return }
++        isExitSequenceStarted = true
++        // 退出开始时的几何只取一次，避免中途被刷新
+         let wasPortrait = isPortraitLayout
+-        // 时序：先把本页声明改回竖屏（isExiting 让 supportedInterfaceOrientations 变 .portrait），
+-        // 紧接着收闸门；两步紧挨着做，避免出现「页面已锁竖屏、App 级还允许横屏」的空交集窗口。
+-        isExiting = true
+-        orientationGate.exitFullscreen()
+         cancelControlsAutoHide()
+-        // 退出期间只留画面：控制层立刻收掉，避免回正时控件按新安全区重排闪一下
++        // 退出期间只留画面：控制层立刻收掉，避免收缩/回正时控件按新安全区重排闪一下
+         hideControls(animated: false)
+-        // 仍处于横屏时把画面改成铺满：回正过程中屏幕上一直是实时画面（不是快照、也不是遮罩），
+-        // 不会出现"竖屏框 + 上下大黑边"的整屏黑。
+-        if !wasPortrait {
+-            updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
+-        }
+         hideSpeedSelector()
+         if isFastPlayingByLongPress {
+             isFastPlayingByLongPress = false
+             player.setPlaybackRate(currentSpeed)
+             speedTipView.hideSpeedView()
+         }
+-        refreshInterfaceOrientations()
+ 
+         if wasPortrait {
++            // 竖屏退出：没有旋转阶段，直接交给浮层做收缩（或淡出）收尾
++            // 闸门与页面声明同时回竖屏，二者紧挨着做，避免"页面已锁竖屏、App 级还允许横屏"的空交集
++            isExiting = true
++            orientationGate.exitFullscreen()
++            refreshInterfaceOrientations()
+             performDismiss()
+-        } else {
+-            requestPortraitBeforeDismiss()
++            return
++        }
++
++        // 横屏退出：先缩后转。
++        // 阶段一（收缩）：窗口仍是横屏，先把画面等比缩到目标卡片大小，背景与控制层同时淡出；
++        // 收闸门与改声明必须等到收缩结束（否则系统会立刻转屏，变成"先转后缩"）。
++        updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
++        onBeginExitShrink? { [weak self] in
++            self?.requestPortraitAfterShrink()
++        }
++    }
++
++    /// 阶段二：收缩结束后才请求回正，并主动等待转屏真正完成
++    private func requestPortraitAfterShrink() {
++        guard !pendingFinishAfterRotation else { return }
++        // 现在才把页面声明改回竖屏并收闸门（顺序与竖屏退出一致）
++        isExiting = true
++        orientationGate.exitFullscreen()
++        refreshInterfaceOrientations()
++
++        guard #available(iOS 16.0, *) else {
++            // 低版本交回系统；直接收尾，避免卡在小卡片
++            finishExitAfterRotation()
++            return
++        }
++        guard let scene = view.window?.windowScene else {
++            finishExitAfterRotation()
++            return
++        }
++        if isScenePortrait {
++            finishExitAfterRotation()
++            return
++        }
++        pendingFinishAfterRotation = true
++        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
++            self?.finishExitAfterRotation()
+         }
++        // 与进场同口径：不依赖转场回调，主动等场景方向真的变回竖屏（20ms × 30）
++        waitForPortrait(remaining: 30)
++    }
++
++    /// 场景当前是否是竖屏
++    private var isScenePortrait: Bool {
++        guard let scene = view.window?.windowScene else { return true }
++        return scene.interfaceOrientation == .portrait || scene.interfaceOrientation == .portraitUpsideDown
++    }
++
++    /// 主动等待回正完成（先到先得，最长约 600ms）
++    private func waitForPortrait(remaining: Int) {
++        guard pendingFinishAfterRotation else { return }
++        if isScenePortrait || remaining <= 0 {
++            finishExitAfterRotation()
++            return
++        }
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
++            self?.waitForPortrait(remaining: remaining - 1)
++        }
++    }
++
++    /// 阶段三收尾：几何对齐到竖屏坐标后交给浮层做对齐 + 淡出 + 迁移 + 收窗
++    private func finishExitAfterRotation() {
++        guard pendingFinishAfterRotation else { return }
++        pendingFinishAfterRotation = false
++        if let window = view.window, view.bounds.size != window.bounds.size {
++            view.frame = window.bounds
++        }
++        onFinishExit?()
+     }
+ 
+     /// 通知系统重新读取方向声明。
+@@ -416,34 +483,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+     }
+ 
+ 
+-    private func requestPortraitBeforeDismiss() {
+-        pendingDismissAfterRotation = true
+-        if #available(iOS 16.0, *) {
+-            guard let scene = view.window?.windowScene else {
+-                performDismiss()
+-                return
+-            }
+-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
+-                // 回正失败（窗口不可用/系统拒绝）：直接退出，不能卡在全屏
+-                self?.performDismiss()
+-            }
+-        } else {
+-            UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
+-            UIViewController.attemptRotationToDeviceOrientation()
+-        }
+-        let workItem = DispatchWorkItem { [weak self] in
+-            self?.performDismiss()
+-        }
+-        dismissFallbackWorkItem = workItem
+-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: workItem)
+-    }
+ 
+     private func performDismiss() {
+         guard !hasDismissed else { return }
+         hasDismissed = true
+-        pendingDismissAfterRotation = false
+-        dismissFallbackWorkItem?.cancel()
+-        dismissFallbackWorkItem = nil
+         // 交给浮层控制器：形变到原 cell → 迁回播放器视图 → 收窗。
+         // 本页不再自己 dismiss（浮层不是 present 出来的，没有 dismiss 可调）。
+         onRequestClose?()
+@@ -504,6 +547,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+             options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
+         ) {
+             self.playerContainerView.frame = targetRect
++            // 背景同步淡出：收缩过程中露出的应该是列表，而不是一块黑
++            self.view.backgroundColor = UIColor.black.withAlphaComponent(0)
+             self.view.layoutIfNeeded()
+         } completion: { _ in
+             completion()
+@@ -748,6 +793,15 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
+         return player.containerView === playerContainerView
+     }
+ 
++    /// 回正完成后，把卡片无动画地对齐到竖屏坐标下的 cell 矩形
++    func alignCard(to rect: CGRect) {
++        UIView.performWithoutAnimation {
++            detachContainerConstraints()
++            playerContainerView.frame = rect
++            view.layoutIfNeeded()
++        }
++    }
++
+     /// 无来源可回归时整页淡出（不做空放大/缩小）
+     func runFadeExit(completion: @escaping () -> Void) {
+         UIView.animate(

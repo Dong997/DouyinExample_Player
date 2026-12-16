@@ -99,6 +99,14 @@ final class FullscreenOverlayController {
         contentVC.onRequestClose = { [weak self] in
             self?.dismiss(animated: true)
         }
+        // 横屏退出：阶段一（收缩）由浮层执行，阶段二（回正）由全屏页执行，
+        // 阶段三（对齐 + 淡出 + 迁移 + 收窗）再回到浮层
+        contentVC.onBeginExitShrink = { [weak self] completion in
+            self?.beginExitShrink(completion: completion)
+        }
+        contentVC.onFinishExit = { [weak self] in
+            self?.finishExitAfterAlign()
+        }
 
         let window = UIWindow(windowScene: scene)
         window.windowLevel = .normal + 1
@@ -138,47 +146,86 @@ final class FullscreenOverlayController {
     /// 触发方是全屏页（点击关闭 / 系统中断），这里只负责"形变 → 迁回 → 收窗"这一段。
     /// 方向回正由全屏页在 `beginExit()` 里完成，并且在真正回正之后才调到这里。
     func dismiss(animated: Bool) {
-        guard let window = overlayWindow, let content = content, !isDismissing else { return }
+        guard overlayWindow != nil, content != nil, !isDismissing else { return }
         isDismissing = true
-
-        // 退出几何动画的前置条件（参考项目只在来源视图可用时才做 frame 转场；
-        // 这里再补两条它没覆盖的：目标矩形必须仍落在屏幕内、播放器视图必须真的在容器里，
-        // 否则动画中途只会是一块空黑，正是"从大变小"看起来别扭的原因之一）
-        let targetRect: CGRect? = originView.flatMap { origin -> CGRect? in
-            guard origin.window != nil, !origin.bounds.isEmpty else { return nil }
-            let rect = self.screenRect(of: origin, in: content.view)
-            guard rect.width > 1, rect.height > 1, rect.intersects(content.view.bounds) else { return nil }
-            return rect
-        }
-
-        let finish = { [weak self] in
-            guard let self else { return }
-            // 关键顺序：先把画面迁回原 cell 并恢复约束，再收窗口。
-            // 迁移在同一 runloop 内完成且浮层仍覆盖着落点，中间不存在"两边都没有画面"的帧。
-            self.content?.restorePlaybackAfterExit()
-            let callback = self.onDismiss
-            self.onDismiss = nil
-            callback?()
-            window.isHidden = true
-            window.rootViewController = nil
-            self.overlayWindow = nil
-            self.content = nil
-            self.isDismissing = false
-            // 兜底：任何路径退出都要收闸门（正常路径已在全屏页 beginExit 里收过，这里幂等）
-            self.orientationGate.exitFullscreen()
-        }
-
-        guard animated else {
-            finish()
+        guard animated, let content else {
+            closeOverlay()
             return
         }
-        if let targetRect, content.hasAttachedPlayerView {
-            // 来源 cell 仍可见且播放器视图在容器里：做真实视图形变（frame 动画）
-            content.runExit(to: targetRect) { finish() }
+        if let rect = exitTargetRect(in: content), content.hasAttachedPlayerView {
+            // 竖屏退出：来源 cell 仍可见且播放器视图在容器里 → 真实视图形变
+            content.runExit(to: rect) { [weak self] in
+                self?.closeOverlay()
+            }
         } else {
             // 来源不可用 / 没有播放器视图：整页淡出，不做空缩放
-            content.runFadeExit { finish() }
+            content.runFadeExit { [weak self] in
+                self?.closeOverlay()
+            }
         }
+    }
+
+    /// 横屏退出的阶段一：仍在横屏时把画面等比缩到目标卡片（背景与控制层一起淡出）。
+    /// 目标矩形用屏幕坐标中转换算，横屏坐标系里宽高自然是互换的，
+    /// 转回竖屏后与卡片实际大小一致，不会出现"转完再跳一下"。
+    private func beginExitShrink(completion: @escaping () -> Void) {
+        guard let content, !isDismissing else {
+            completion()
+            return
+        }
+        isDismissing = true
+        guard let rect = exitTargetRect(in: content), content.hasAttachedPlayerView else {
+            // 前置条件不满足：直接淡出收尾，不做收缩
+            content.runFadeExit { [weak self] in
+                self?.closeOverlay()
+            }
+            return
+        }
+        content.runExit(to: rect) { completion() }
+    }
+
+    /// 横屏退出的阶段三：回正完成后，无动画把卡片对齐到竖屏下的 cell 矩形，
+    /// 再淡出并迁移播放器视图，最后收窗。
+    private func finishExitAfterAlign() {
+        guard let content else {
+            closeOverlay()
+            return
+        }
+        if let rect = exitTargetRect(in: content) {
+            content.alignCard(to: rect)
+        }
+        content.runFadeExit { [weak self] in
+            self?.closeOverlay()
+        }
+    }
+
+    /// 退出几何动画的前置条件：来源视图仍在 window、目标矩形有效、播放器视图确实在容器里
+    private func exitTargetRect(in content: FullscreenVideoViewController) -> CGRect? {
+        guard let originView, originView.window != nil, !originView.bounds.isEmpty else { return nil }
+        let rect = screenRect(of: originView, in: content.view)
+        guard rect.width > 1, rect.height > 1, rect.intersects(content.view.bounds) else { return nil }
+        return rect
+    }
+
+    /// 迁移播放器视图回原 cell、收窗、复位闸门：所有退出路径的统一收尾
+    private func closeOverlay() {
+        guard let window = overlayWindow else {
+            isDismissing = false
+            return
+        }
+        // 关键顺序：先把画面迁回原 cell 并恢复约束，再收窗口。
+        // 迁移在同一 runloop 内完成且浮层仍覆盖着落点，中间不存在"两边都没有画面"的帧。
+        content?.restorePlaybackAfterExit()
+        let callback = onDismiss
+        onDismiss = nil
+        callback?()
+        window.isHidden = true
+        window.rootViewController = nil
+        overlayWindow = nil
+        content = nil
+        isDismissing = false
+        // 兜底：任何路径退出都要收闸门（正常路径已在全屏页里收过，这里幂等）
+        orientationGate.exitFullscreen()
     }
 
     // MARK: - 坐标换算

@@ -35,11 +35,18 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private var isExiting = false
     /// 进场等待旋转完成：强制横屏时先转屏、等真实回调到了再展开
     private var pendingEntryAfterRotation = false
+    /// 退场等待回正完成：横屏退出时先收缩、收缩完再转屏
+    private var pendingFinishAfterRotation = false
+    /// 退出序列已开始（收缩 → 回正 → 收尾）防重入。
+    /// 与 `isExiting` 分开：`isExiting` 会改变方向声明，必须等收缩结束才能置位。
+    private var isExitSequenceStarted = false
     private var hasDismissed = false
-    private var pendingDismissAfterRotation = false
-    private var dismissFallbackWorkItem: DispatchWorkItem?
     /// 请求退出的回调（由浮层控制器实现：形变 → 迁回 → 收窗）
     var onRequestClose: (() -> Void)?
+    /// 横屏退出的阶段一：请浮层把画面缩到目标卡片，完成后回调（随后才发回正请求）
+    var onBeginExitShrink: ((@escaping () -> Void) -> Void)?
+    /// 横屏退出的阶段三：回正完成后请浮层对齐 + 淡出 + 迁移 + 收窗
+    var onFinishExit: (() -> Void)?
     
     /// 承载播放器画面的容器视图
     private lazy var playerContainerView: UIView = {
@@ -127,7 +134,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         orientationGate.exitFullscreen()
         NotificationCenter.default.removeObserver(self)
         controlsAutoHideTimer?.invalidate()
-        dismissFallbackWorkItem?.cancel()
         AppLog.ui.debug("FullscreenVideoViewController deinit")
     }
 
@@ -250,6 +256,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         if pendingEntryAfterRotation, isSceneLandscape {
             finishPendingEntry()
         }
+        // 退场兜底：几何已经回到竖屏就立刻收尾（不依赖转场回调）
+        if pendingFinishAfterRotation, isScenePortrait {
+            finishExitAfterRotation()
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -271,10 +281,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             // 转场回调只是"最快路径"，真正的完成判定统一走 finishPendingEntry
             // （iOS 26 上独立 window 未必收到这个回调）
             self.finishPendingEntry()
-            // 同步点：几何真正变成竖屏后才 dismiss，避免底层列表在横屏下被布局一帧
-            if self.pendingDismissAfterRotation, size.height >= size.width {
-                self.performDismiss()
-            }
         }
     }
     
@@ -352,39 +358,100 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
 
     /// 退出全屏
     ///
-    /// 顺序固定：归还长按倍速 → 关闸门 + 只声明竖屏 → 等待几何真正回正 → dismiss。
-    /// 同步点不靠延时：iOS 16+ 用 `requestGeometryUpdate` 的 errorHandler 与
-    /// `viewWillTransition` 完成回调；低版本用 `UIDevice` 方向 + `attemptRotationToDeviceOrientation()`，
-    /// 同样以 `viewWillTransition` 为准。600ms 只是"系统既不回调也不转屏"时的兜底。
+    /// 顺序固定（横屏退出改为"先缩后转"，避免整块画面先旋转再收缩）：
+    /// 归还长按倍速 → 收控制层 → 阶段一：窗口仍在横屏时把画面等比缩到目标卡片（背景淡出）
+    /// → 阶段二：收缩结束后才改方向声明 + 收闸门 + 请求回正（主动等待 + 布局兜底）
+    /// → 阶段三：回正完成后无动画对齐到竖屏 cell 矩形 → 淡出 → 迁回播放器 → 收窗。
+    /// 竖屏退出没有阶段二/三，直接交给浮层收缩或淡出。
     private func beginExit() {
-        guard !isExiting, !hasDismissed else { return }
-        // 退出开始时的几何只取一次，后面两处判断都用它，避免中途被刷新
+        guard !isExitSequenceStarted, !hasDismissed else { return }
+        isExitSequenceStarted = true
+        // 退出开始时的几何只取一次，避免中途被刷新
         let wasPortrait = isPortraitLayout
-        // 时序：先把本页声明改回竖屏（isExiting 让 supportedInterfaceOrientations 变 .portrait），
-        // 紧接着收闸门；两步紧挨着做，避免出现「页面已锁竖屏、App 级还允许横屏」的空交集窗口。
-        isExiting = true
-        orientationGate.exitFullscreen()
         cancelControlsAutoHide()
-        // 退出期间只留画面：控制层立刻收掉，避免回正时控件按新安全区重排闪一下
+        // 退出期间只留画面：控制层立刻收掉，避免收缩/回正时控件按新安全区重排闪一下
         hideControls(animated: false)
-        // 仍处于横屏时把画面改成铺满：回正过程中屏幕上一直是实时画面（不是快照、也不是遮罩），
-        // 不会出现"竖屏框 + 上下大黑边"的整屏黑。
-        if !wasPortrait {
-            updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
-        }
         hideSpeedSelector()
         if isFastPlayingByLongPress {
             isFastPlayingByLongPress = false
             player.setPlaybackRate(currentSpeed)
             speedTipView.hideSpeedView()
         }
-        refreshInterfaceOrientations()
 
         if wasPortrait {
+            // 竖屏退出：没有旋转阶段，直接交给浮层做收缩（或淡出）收尾
+            // 闸门与页面声明同时回竖屏，二者紧挨着做，避免"页面已锁竖屏、App 级还允许横屏"的空交集
+            isExiting = true
+            orientationGate.exitFullscreen()
+            refreshInterfaceOrientations()
             performDismiss()
-        } else {
-            requestPortraitBeforeDismiss()
+            return
         }
+
+        // 横屏退出：先缩后转。
+        // 阶段一（收缩）：窗口仍是横屏，先把画面等比缩到目标卡片大小，背景与控制层同时淡出；
+        // 收闸门与改声明必须等到收缩结束（否则系统会立刻转屏，变成"先转后缩"）。
+        updatePlaybackConfiguration { $0.videoGravity = .aspectFill }
+        onBeginExitShrink? { [weak self] in
+            self?.requestPortraitAfterShrink()
+        }
+    }
+
+    /// 阶段二：收缩结束后才请求回正，并主动等待转屏真正完成
+    private func requestPortraitAfterShrink() {
+        guard !pendingFinishAfterRotation else { return }
+        // 现在才把页面声明改回竖屏并收闸门（顺序与竖屏退出一致）
+        isExiting = true
+        orientationGate.exitFullscreen()
+        refreshInterfaceOrientations()
+
+        guard #available(iOS 16.0, *) else {
+            // 低版本交回系统；直接收尾，避免卡在小卡片
+            finishExitAfterRotation()
+            return
+        }
+        guard let scene = view.window?.windowScene else {
+            finishExitAfterRotation()
+            return
+        }
+        if isScenePortrait {
+            finishExitAfterRotation()
+            return
+        }
+        pendingFinishAfterRotation = true
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
+            self?.finishExitAfterRotation()
+        }
+        // 与进场同口径：不依赖转场回调，主动等场景方向真的变回竖屏（20ms × 30）
+        waitForPortrait(remaining: 30)
+    }
+
+    /// 场景当前是否是竖屏
+    private var isScenePortrait: Bool {
+        guard let scene = view.window?.windowScene else { return true }
+        return scene.interfaceOrientation == .portrait || scene.interfaceOrientation == .portraitUpsideDown
+    }
+
+    /// 主动等待回正完成（先到先得，最长约 600ms）
+    private func waitForPortrait(remaining: Int) {
+        guard pendingFinishAfterRotation else { return }
+        if isScenePortrait || remaining <= 0 {
+            finishExitAfterRotation()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            self?.waitForPortrait(remaining: remaining - 1)
+        }
+    }
+
+    /// 阶段三收尾：几何对齐到竖屏坐标后交给浮层做对齐 + 淡出 + 迁移 + 收窗
+    private func finishExitAfterRotation() {
+        guard pendingFinishAfterRotation else { return }
+        pendingFinishAfterRotation = false
+        if let window = view.window, view.bounds.size != window.bounds.size {
+            view.frame = window.bounds
+        }
+        onFinishExit?()
     }
 
     /// 通知系统重新读取方向声明。
@@ -416,34 +483,10 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     }
 
 
-    private func requestPortraitBeforeDismiss() {
-        pendingDismissAfterRotation = true
-        if #available(iOS 16.0, *) {
-            guard let scene = view.window?.windowScene else {
-                performDismiss()
-                return
-            }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] _ in
-                // 回正失败（窗口不可用/系统拒绝）：直接退出，不能卡在全屏
-                self?.performDismiss()
-            }
-        } else {
-            UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
-        }
-        let workItem = DispatchWorkItem { [weak self] in
-            self?.performDismiss()
-        }
-        dismissFallbackWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: workItem)
-    }
 
     private func performDismiss() {
         guard !hasDismissed else { return }
         hasDismissed = true
-        pendingDismissAfterRotation = false
-        dismissFallbackWorkItem?.cancel()
-        dismissFallbackWorkItem = nil
         // 交给浮层控制器：形变到原 cell → 迁回播放器视图 → 收窗。
         // 本页不再自己 dismiss（浮层不是 present 出来的，没有 dismiss 可调）。
         onRequestClose?()
@@ -504,6 +547,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
             options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
         ) {
             self.playerContainerView.frame = targetRect
+            // 背景同步淡出：收缩过程中露出的应该是列表，而不是一块黑
+            self.view.backgroundColor = UIColor.black.withAlphaComponent(0)
             self.view.layoutIfNeeded()
         } completion: { _ in
             completion()
@@ -746,6 +791,15 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 退出动画以它为前置条件：视图不在容器里时做收缩动画，中途只会是一块黑。
     var hasAttachedPlayerView: Bool {
         return player.containerView === playerContainerView
+    }
+
+    /// 回正完成后，把卡片无动画地对齐到竖屏坐标下的 cell 矩形
+    func alignCard(to rect: CGRect) {
+        UIView.performWithoutAnimation {
+            detachContainerConstraints()
+            playerContainerView.frame = rect
+            view.layoutIfNeeded()
+        }
     }
 
     /// 无来源可回归时整页淡出（不做空放大/缩小）
