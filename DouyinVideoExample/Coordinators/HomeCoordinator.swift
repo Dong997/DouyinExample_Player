@@ -85,7 +85,6 @@ class HomeCoordinator: Coordinator {
     ///   - videoURL: 视频地址
     ///   - currentTime: 当前播放时间
     ///   - aspectRatio: 视频宽高比
-    ///   - orientationMask: **进入瞬间**的界面方向，仅用于转场动画的旋转方向（不参与方向声明）
     ///   - player: 播放器会话
     ///   - originView: 转场动画原始视图
     ///   - onDismiss: 退出全屏回调（全屏动画结束后触发）
@@ -93,7 +92,6 @@ class HomeCoordinator: Coordinator {
         videoURL: URL,
         currentTime: TimeInterval,
         aspectRatio: Double?,
-        orientationMask: UIInterfaceOrientationMask,
         player: DYVideoPlayerSession,
         originView: UIView,
         onDismiss: @escaping () -> Void

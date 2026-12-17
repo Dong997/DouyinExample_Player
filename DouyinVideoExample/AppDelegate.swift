@@ -23,7 +23,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     /// App 级别方向声明：只有全屏播放页活跃时才允许横屏。
-    /// iOS 16+ 还会与全屏页自身的 `supportedInterfaceOrientations` 取交集，两者一致。
+    /// 这是系统方向决策的唯一来源：全屏页只是挂在宿主 window 上的浮层子视图，
+    /// 不在 VC 层级，系统问的是栈顶的首页控制器。
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         return orientationGate.supportedOrientations
     }

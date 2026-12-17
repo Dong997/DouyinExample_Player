@@ -126,8 +126,8 @@ public struct PlayerKitConfiguration: Equatable {
         /// - `false`（默认，等同改造前行为）：跟随设备——竖着拿是竖屏全屏，横过来是横向全屏；
         /// - `true`：横版视频进全屏一律锁定横向，设备竖着拿也保持横屏。
         ///
-        /// 强制横屏由 `PlayerOrientationGate` + 全屏页的 `supportedInterfaceOrientations`
-        /// 共同约束为 `.landscape`；关闭时恢复为允许全部方向（不含倒置）。
+        /// 强制横屏由 `PlayerOrientationGate` 在 App 级方向回调里约束为 `.landscape`；
+        /// 关闭时恢复为允许全部方向（不含倒置）。
         public var forceLandscapeFullscreen: Bool
 
         public init(

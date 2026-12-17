@@ -8,7 +8,7 @@ import SnapKit
 import os.log
 
 /// 全屏视频播放控制器，负责承载系统播放器并管理交互控制
-class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable {
+class FullscreenVideoViewController: UIViewController {
 
     // MARK: - Properties
     
@@ -31,14 +31,11 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     private let playback: DYPlaybackCoordinating
     /// 方向闸门：全屏期间打开横屏，其余页面锁竖屏（由组合根注入）
     private let orientationGate: PlayerOrientationGate
-    /// 退出流程状态：回正 → dismiss 只允许执行一次
-    private var isExiting = false
     /// 进场等待旋转完成：强制横屏时先转屏、等真实回调到了再展开
     private var pendingEntryAfterRotation = false
     /// 退场等待回正完成：先回正、再收缩（与参考项目一致）
     private var pendingExitAfterRotation = false
-    /// 退出序列已开始（回正 → 收缩 → 收尾）防重入。
-    /// 与 `isExiting` 分开：`isExiting` 会改变方向声明，必须等收缩结束才能置位。
+    /// 退出序列已开始（回正 → 收缩 → 收尾）防重入
     private var isExitSequenceStarted = false
     private var hasDismissed = false
     /// 请求退出的回调（由浮层控制器实现：形变 → 迁回 → 收窗）
@@ -142,8 +139,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 初始化全屏播放控制器
     ///
     /// 方向语义：进入后跟随设备——竖着拿就是竖屏全屏，横过来自动切横向全屏。
-    /// 方向声明不在这里指定，统一由 `PlayerOrientationGate` + 本控制器的
-    /// `supportedInterfaceOrientations` 决定。
+    /// 方向不在这里声明：本控制器只是挂在宿主 window 上的浮层子视图，不在 VC 层级中，
+    /// 方向统一由 `PlayerOrientationGate` 与 App 级方向回调决定。
     /// - Parameters:
     ///   - videoURL: 视频播放地址
     ///   - currentTime: 初始播放进度，单位秒
@@ -225,9 +222,8 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         // 否则报 "Reference to property 'xxx' in closure requires explicit use of 'self'"。
         // 这里统一先取局部常量再插值，比每条日志堆 self. 干净。
         let gateActive = orientationGate.isFullscreenActive
-        let declared = supportedInterfaceOrientations.rawValue
         let forceLandscape = forcesLandscape
-        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(gateActive, privacy: .public), declared=\(declared, privacy: .public), forceLandscape=\(forceLandscape, privacy: .public)")
+        AppLog.ui.info("Fullscreen appear: plistOrientations=\(plistOrientations, privacy: .public), gateActive=\(gateActive, privacy: .public), forceLandscape=\(forceLandscape, privacy: .public)")
 
         updateCloseButtonLayout()
         showControls(animated: false)
@@ -244,32 +240,6 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         updateCloseButtonLayout()
         let windowSize = view.window?.bounds.size ?? .zero
 //        AppLog.ui.info("Fullscreen resize: view=\(view.bounds.size.dyLogString, privacy: .public), window=\(windowSize.dyLogString, privacy: .public), container=\(playerContainerView.frame.size.dyLogString, privacy: .public), orientation=\(currentOrientationMask.rawValue, privacy: .public)")
-    }
-
-    /// 全屏期间声明本页允许的方向；退出流程一开始就只声明竖屏，保证回正不被拦住
-    var dySupportedOrientations: UIInterfaceOrientationMask {
-        return isExiting ? .portrait : fullscreenOrientations
-    }
-
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        return isExiting ? .portrait : fullscreenOrientations
-    }
-
-    override var shouldAutorotate: Bool {
-        return true
-    }
-
-    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
-        // 强制横屏：直接要求横向展示（必须落在 supportedInterfaceOrientations 内）
-        if forcesLandscape, !isExiting {
-            return .landscapeRight
-        }
-        // 跟随设备：present 时保持当前方向，不强制转屏（.unknown 时退回竖屏，避免非法值）
-        guard let orientation = view.window?.windowScene?.interfaceOrientation,
-              orientation != .unknown else {
-            return .portrait
-        }
-        return orientation
     }
 
     // MARK: - 全屏方向策略
@@ -304,7 +274,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
     /// 退出全屏
     ///
     /// 顺序固定（与参考项目 `exitFullscreen` 一致：先回正、再收缩）：
-    /// 归还长按倍速 → 收控制层 → 阶段一：改声明 + 收闸门 + 请求回正，等系统真正回正
+    /// 归还长按倍速 → 收控制层 → 阶段一：收闸门 + 请求回正，等系统真正回正
     /// （期间容器仍铺满、随 window bounds 变化，画面跟着系统转场动画转）
     /// → 阶段二：竖屏几何下把容器重设为全屏尺寸，再收缩到 cell 矩形
     /// → 阶段三：对齐 → 迁回播放器视图 → 移除容器。
@@ -326,8 +296,7 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
 
         if wasPortrait {
             // 竖屏退出：没有旋转阶段，直接交给浮层做收缩（或淡出）收尾
-            // 闸门与页面声明同时回竖屏，二者紧挨着做，避免"页面已锁竖屏、App 级还允许横屏"的空交集
-            isExiting = true
+            // 先把闸门收回竖屏再收窗，避免"App 级还允许横屏"的时间窗
             orientationGate.exitFullscreen()
             refreshInterfaceOrientations()
             performDismiss()
@@ -343,10 +312,9 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         requestPortraitForExit()
     }
 
-    /// 阶段一：改声明 + 收闸门 + 请求回正，等系统真正回正完成
+    /// 阶段一：收闸门 + 请求回正，等系统真正回正完成
     private func requestPortraitForExit() {
         guard !pendingExitAfterRotation else { return }
-        isExiting = true
         orientationGate.exitFullscreen()
         refreshInterfaceOrientations()
 
@@ -414,15 +382,16 @@ class FullscreenVideoViewController: UIViewController, DYOrientationConfigurable
         onFinishExit?()
     }
 
-    /// 通知系统重新读取本页的方向声明。
+    /// 通知系统重新读取宿主页的方向状态。
+    /// 方向来源是 `PlayerOrientationGate` + `AppDelegate` 的 App 级回调，系统问的是
+    /// 宿主栈顶控制器，所以这里只刷新它，本页（浮层里的普通子视图）不再参与决策。
     /// `setNeedsUpdateOfSupportedInterfaceOrientations()` 是 iOS 16+ API，
     /// 低版本退化为 `attemptRotationToDeviceOrientation()`（本项目最低支持 15.6）。
     private func refreshInterfaceOrientations() {
         if #available(iOS 16.0, *) {
-            // 与参考项目一致：先让宿主 window 的顶层控制器重读方向声明，再请场景几何更新
+            // 让宿主 window 的顶层控制器重读方向声明，闸门状态才会被重新采纳
             view.window?.rootViewController?.dy_topVisibleViewController
                 .setNeedsUpdateOfSupportedInterfaceOrientations()
-            setNeedsUpdateOfSupportedInterfaceOrientations()
         } else {
             UIViewController.attemptRotationToDeviceOrientation()
         }
